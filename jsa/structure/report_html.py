@@ -724,11 +724,13 @@ def mutation_entry(addon: str, mutant: dict) -> str:
             f"{mutant['op']}\nreason = \"\"\n")
 
 
-def _mutation(results: dict, reviewed: dict) -> str:
+def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) -> str:
     """What 'jsa mutation' found, one fold per addon: its two scores (of the changes its tests reach, of all its
     changes), the changes no test noticed as sentences (those new since its previous run first, tagged), those
-    reviewed folded, its scores run after run."""
-    if not results:
+    reviewed folded, its scores run after run. `outdated`: the results of addons whose code changed since (the user,
+    2026-12-06: kept, not shown, said)."""
+    outdated = outdated or {}
+    if not results and not outdated:
         return ""
     folds, total, total_new = [], 0, 0
     score = lambda value: "–" if value is None else f"{value}%"
@@ -785,16 +787,23 @@ def _mutation(results: dict, reviewed: dict) -> str:
                      f'{score(mutation_score_all(result))} of all</span><span class="rcount">{count}</span></summary>'
                      f'<div class="mbody">{body}</div></details>')
     summary = ((f"{total} change(s) no test notices" if total else "every change the tests reach is noticed")
-               + (f' (<span class="neg">+{total_new} new</span>)' if total_new else "") + f" · {len(results)} addon(s)")
+               + (f' (<span class="neg">+{total_new} new</span>)' if total_new else "") + f" · {len(results)} addon(s)"
+               if results else "nothing measured on today's code") + (f" · {len(outdated)} out of date" if outdated else "")
+    names = sorted(outdated)
+    late = (f'<p class="meta">Out of date, not shown: {", ".join(f"<code>{E(n)}</code>" for n in names)}: their code '
+            f'changed since <code>jsa mutation</code> measured it. Their results are kept, shown again once measured '
+            f'again (<code>jsa mutation {E(" ".join(names))}</code>) or when the code is back (the branch they were '
+            f'measured on).</p>') if outdated else ""
     # the [[mutation]] lines of reviewed.toml whose change no test misses anymore (the user's request 2026-12-06, like
     # the security review): its code changed or was removed (a new id), a test notices it now, its addon not measured
-    missed = {m['id'] for result in results.values() for m in result.get('mutants', []) if m.get('status') == 'survived'}
+    missed = {m['id'] for result in [*results.values(), *outdated.values()] for m in result.get('mutants', [])
+              if m.get('status') == 'survived'}
     stale = sorted(reviewed.keys() - missed)
     tail = (f'<p class="meta">{len(stale)} <code>[[mutation]]</code> line(s) of <code>reviewed.toml</code> match no change '
             f'the tests miss anymore (the code changed or was removed, or a test notices it now), they can go: '
             + ", ".join(f"<code>{E(i)}</code>" for i in stale) + '</p>') if stale else ""
     return _part('mutation', 'Mutation testing: untested behaviour', summary,
-                 MUTATION_SCORES + _how_mutants() + "".join(folds) + tail)
+                 MUTATION_SCORES + _how_mutants() + late + "".join(folds) + tail)
 
 
 # the two scores of an addon (the user, 2026-11-27: their formulas, not what mutation testing is)
@@ -1169,7 +1178,7 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
                    (dict(fresh_findings), gone_findings), survivors),
         _trend(runs, events, meta.get('measures') or [], meta.get('trends'), reviewed, off, meta.get('hidden_runs') or 0),
         _security(state, reviewed, before, off),
-        _mutation(meta.get('mutation') or {}, meta.get('reviewed_changes') or {}),
+        _mutation(meta.get('mutation') or {}, meta.get('reviewed_changes') or {}, meta.get('mutation_outdated') or {}),
         _enterprise(enterprise, dict((diff or {}).get('enterprise_added', []))), _standard(meta.get('standard_tests')),
         _table(state, enterprise, reviewed, meta.get('mutation'), diff, before), _graph(graphs, bool(meta.get('mutation'))),
         '<footer>Files next to this report: <code>state.json</code> (last results, reused for unchanged addons), '

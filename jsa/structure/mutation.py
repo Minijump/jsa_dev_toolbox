@@ -34,7 +34,7 @@ import typer
 from ..core import config, odoo, ui
 from ..core.addons import DependencyGraph, files_digest, find_addons, read_manifests, standard_depends
 from ..core.pg import copy_database, createdb, drop_database
-from . import codebase, mutants, report_html
+from . import codebase, mutants, report, report_html
 
 MUTANTS_SCRIPT = Path(__file__).with_name("mutants.py")
 DRIVER = Path(__file__).with_name("mutation_driver.py")
@@ -272,6 +272,41 @@ def check_again(name, survivors, every_test, mutated, deps_db, data_dir, log, de
 
 # ---------- command ----------
 
+SCOPES = ("measured", "all")  # --addons of jsa mutation, --mutation of jsa structure
+
+
+def require_linux():
+    if not sys.platform.startswith("linux"):
+        typer.echo("❌ jsa mutation runs on Linux only (it copies the running Odoo: fork): run it in WSL")
+        raise typer.Exit(code=1)
+
+
+def addons_of(conf: dict, names: Optional[list[str]] = None, scope: Optional[str] = None) -> list[str]:
+    """The addons to measure: those named, or of `scope` (the user's request 2026-12-06): 'measured' = those jsa
+    mutation already measured, 'all' = every installable addon; else [mutation] addons of config.toml."""
+    if names and scope:
+        typer.echo("❌ Name the addons or give --addons, not both")
+        raise typer.Exit(code=1)
+    if scope and scope not in SCOPES:
+        typer.echo(f"❌ {scope!r}: the addons are 'measured' (those jsa mutation already measured) or 'all'")
+        raise typer.Exit(code=1)
+    found = find_addons(config.addons_roots(conf))
+    manifests = read_manifests(found, warn=False)
+    if scope == 'measured':
+        names = [name for name in sorted(report.load_mutation(config.ANALYSIS_DIR)) if name in manifests]
+        if not names:
+            typer.echo("❌ No addon measured by jsa mutation yet: name some, or use 'all'")
+            raise typer.Exit(code=1)
+    elif scope == 'all':
+        names = [name for name in sorted(manifests) if manifests[name].get('installable', True)]
+    names = names or settings(conf)['addons']
+    if not names:
+        typer.echo("❌ Which addons? jsa mutation <addon>..., --addons measured|all, or [mutation] addons = [...] in "
+                   "config.toml")
+        raise typer.Exit(code=1)
+    return names
+
+
 def mutation(
     names: Optional[list[str]] = typer.Argument(None, metavar="[ADDON]...", help="The addons to measure (default: "
                                                 "\\[mutation] addons of config.toml)"),  # \\[: not markup
@@ -280,18 +315,27 @@ def mutation(
     workers: int = typer.Option(0, "--workers", "-w", help="Tests run in parallel (default: half the processors, 4 at "
                                 "most); each one is an Odoo with its own database"),
     measure_all: bool = typer.Option(False, "--all", "-a", help="Measure again the addons that did not change"),
+    scope: Optional[str] = typer.Option(None, "--addons", help="Instead of naming them: 'measured' (the addons jsa "
+                                        "mutation already measured) or 'all' (every addon)"),
 ):
     """Find what the tests of critical addons run without checking it (mutation testing): each small change of their
     code that no test notices is listed in the report. Linux only (WSL)."""
-    if not sys.platform.startswith("linux"):
-        typer.echo("❌ jsa mutation runs on Linux only (it copies the running Odoo: fork): run it in WSL")
-        raise typer.Exit(code=1)
+    require_linux()
     conf = config.load_config()
-    chosen = settings(conf)
-    names = names or chosen['addons']
-    if not names:
-        typer.echo("❌ Which addons? jsa mutation <addon>..., or [mutation] addons = [...] in config.toml")
+    names = addons_of(conf, names, scope)
+    profile = profile or codebase.profile_of_addons(conf, config.addons_roots(conf))
+    failed = measure_addons(conf, names, profile, workers, measure_all)
+    typer.echo("📊 The report, with the changes not noticed")
+    codebase.analyse(conf, config.addons_roots(conf), config.ANALYSIS_DIR)
+    if failed:
         raise typer.Exit(code=1)
+
+
+def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0, measure_all: bool = False) -> list[str]:
+    """Mutation testing of the addons `names` with the profile named `profile` (those unchanged since their last
+    measure kept, unless measure_all); no report (the caller makes it). Returns the addons that could not be
+    measured."""
+    chosen = settings(conf)
     roots = config.addons_roots(conf)
     found = find_addons(roots)
     manifests = read_manifests(found)
@@ -300,12 +344,15 @@ def mutation(
     if unknown:
         typer.echo(f"❌ Not a custom addon of [codebase] addons_roots: {', '.join(unknown)}")
         raise typer.Exit(code=1)
-    profile = profile or codebase.profile_of_addons(conf, roots)
+    if len(names) > 1:
+        typer.echo(f"🧬 Mutation testing of {len(names)} addons: {', '.join(names)} (those unchanged since their last "
+                   "measure are kept)")
     odoo_profile = config.load_profile(profile, conf)
     graph = DependencyGraph({**standard_depends(odoo_profile), **{n: m.get('depends', []) for n, m in manifests.items()}},
                             custom=addons)
     workers = workers or max(1, min(4, (os.cpu_count() or 2) // 2))
     time_limit = codebase.test_timeout(conf, warn=True)
+    code = codebase.fingerprints(addons, graph)  # the report shows a result only on the code it was measured on
     failed = []
     for name in names:
         key = fingerprint(name, addons, graph, odoo_profile, chosen['skip'])
@@ -313,6 +360,9 @@ def mutation(
         if previous.get('fingerprint') == key and not measure_all:
             typer.echo(f"♻️ {name}: unchanged since its last measure ({previous.get('date', '?')[:16]}), kept (--all "
                        "measures it again)")
+            if previous.get('code') != code[name]:  # measured by jsa 0.46 or older: its code was not recorded
+                (results_dir() / f"{name}.json").write_text(json.dumps({**previous, 'code': code[name]}, indent=1),
+                                                            encoding="utf-8")
             continue
         typer.echo(f"🧬 {name}: mutation testing with profile '{profile}', {workers} worker(s)")
         result = measure(name, addons, graph, odoo_profile, chosen['skip'], workers, time_limit)
@@ -321,7 +371,7 @@ def mutation(
             continue
         now = datetime.now().isoformat(timespec='seconds')
         result = {'addon': name, 'date': now, 'profile': profile, 'odoo': odoo.major_version(odoo_profile),
-                  'fingerprint': key, **result}
+                  'fingerprint': key, 'code': code[name], **result}
         counts = report_html.mutation_counts(result)
         result['runs'] = previous.get('runs', []) + [{'date': now, **counts}]
         mark_new(result['mutants'], previous)
@@ -336,10 +386,7 @@ def mutation(
                        "not noticed")
         if result.get('left_out'):
             typer.echo(f"   ⚠️ left out (failing or flaky without any change): {', '.join(result['left_out'])}")
-    typer.echo("📊 The report, with the changes not noticed")
-    codebase.analyse(conf, roots, config.ANALYSIS_DIR)
-    if failed:
-        raise typer.Exit(code=1)
+    return failed
 
 
 def register(app: typer.Typer):

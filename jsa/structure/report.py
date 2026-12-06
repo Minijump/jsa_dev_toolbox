@@ -317,6 +317,17 @@ def load_mutation(out_dir: Path) -> dict[str, dict]:
     return found
 
 
+def current_mutation(results: dict[str, dict], state: dict) -> tuple[dict, dict]:
+    """The results of jsa mutation measured on today's code (shown), and those of the addons whose code changed since
+    (out of date: kept, not shown; shown again once measured again, or when the code is back: the branch they were
+    measured on). The code = the fingerprint of the addon and its custom dependencies (the one of the coverage).
+    Addons no longer in the codebase are left out."""
+    here = {name: result for name, result in results.items() if name in state}
+    current = {name: result for name, result in here.items()
+               if result.get('code') and result['code'] == state[name].get('fingerprint')}
+    return current, {name: result for name, result in here.items() if name not in current}
+
+
 # ---------- orchestration ----------
 
 def load_standard_tests(out_dir: Path) -> Optional[dict]:
@@ -373,18 +384,22 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
     if not graphs['custom']:
         typer.echo("⚠️ graphviz 'dot' not found: report generated without the dependency graph (sudo apt install graphviz)")
 
+    mutation, outdated = current_mutation(load_mutation(out_dir), new)
     html = report_html.render(new, summary, summarize(old) if old else None, compute_diff(old, new) if old else None,
                               old_date, shown, events, graphs,
                               {'generated_at': now, **(run or {}), 'measured': bool(run), 'standard_tests': standard_tests,
                                'branch': {k: v for k, v in (branch or {}).items() if k != 'commits'} or None,
                                'hidden_runs': len(runs) - len(shown),
                                'measures': list(measures or {}), 'trends': trends or {}, 'reviewed': reviewed,
-                               'security_before': before, 'mutation': load_mutation(out_dir),
+                               'security_before': before, 'mutation': mutation, 'mutation_outdated': outdated,
                                'reviewed_changes': reviewed_changes or {}, 'security_off': security_off})
     (out_dir / REPORT_FILE).write_text(html, encoding='utf-8')
     (out_dir / STATE_FILE).write_text(json.dumps({'schema': SCHEMA, 'generated_at': now, 'addons': new,
                                                   'standard_tests': standard_tests, 'baseline': old,
                                                   'baseline_date': old_date}, indent=1), encoding='utf-8')
+    if outdated:
+        typer.echo(f"🧬 Mutation testing out of date, not shown (their code changed): {', '.join(sorted(outdated))}; "
+                   "shown again once measured again (jsa mutation) or when the code is back")
     whole = lambda key, text: f" ({text.format(summary[key])} whole)" if summary.get(key) is not None else ""
     coverage = (f"{summary['coverage']:.0f}% coverage per module" + whole('coverage_whole', "{:.0f}%")
                 if summary['coverage'] is not None else "coverage not measured")

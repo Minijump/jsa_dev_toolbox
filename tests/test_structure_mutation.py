@@ -246,11 +246,12 @@ def test_the_report_lists_the_changes_no_test_notices(tmp_path):
     assert report_html.mutation_score(RESULT) == 33 and report_html.mutation_score({"mutants": []}) is None
     assert report_html.mutation_score_all(RESULT) == 25  # 1 noticed of the 4: the one not reached counts too
     (tmp_path / "mutation").mkdir()
-    (tmp_path / "mutation" / "my_addon.json").write_text(json.dumps(RESULT))
+    (tmp_path / "mutation" / "my_addon.json").write_text(json.dumps({**RESULT, "code": "f1"}))  # measured on code f1
     (tmp_path / "mutation" / "my_addon_odoo.log").write_text("not json")
     assert list(report.load_mutation(tmp_path)) == ["my_addon"]
     results = {"my_addon": Result(60, tests=4, statements=10, covered=6), "other": Result(50, tests=1, statements=2, covered=1)}
     report.write_reports({"my_addon": 40, "other": 5}, {"my_addon": ["base"], "other": []}, results, tmp_path,
+                         {"my_addon": {"fingerprint": "f1"}, "other": {"fingerprint": "f9"}},
                          reviewed_changes={"bbbbbbbbbb": "the boundary has its own test elsewhere"})
     page = (tmp_path / "report.html").read_text(encoding="utf-8")
     section = page[page.index('<details class="part" id="mutation">'):page.index('<h2>Addons')]
@@ -274,6 +275,34 @@ def test_the_report_lists_the_changes_no_test_notices(tmp_path):
     # Coverage, Mutation, Tests next to each other: as narrow as their content, Mutation not aligned right
     assert ('<th data-key="coverage" class="tight">Coverage</th><th data-key="mutation" class="tight">Mutation</th>'
             '<th data-key="tests" class="tight">Tests</th>') in page
+    assert "Out of date" not in page
+
+
+def test_a_result_measured_on_other_code_is_kept_flagged_and_not_shown(tmp_path, capsys):
+    (tmp_path / "mutation").mkdir()
+    (tmp_path / "mutation" / "my_addon.json").write_text(json.dumps({**RESULT, "code": "f1"}))
+    (tmp_path / "mutation" / "gone.json").write_text(json.dumps({**RESULT, "addon": "gone", "code": "f5"}))
+    results = {"my_addon": Result(60, tests=4, statements=10, covered=6)}
+    reviewed = {"bbbbbbbbbb": "the boundary has its own test elsewhere"}
+    write = lambda code: report.write_reports({"my_addon": 40}, {"my_addon": ["base"]}, results, tmp_path,
+                                              {"my_addon": {"fingerprint": code}}, reviewed_changes=reviewed)
+    write("f2")  # its code changed (another branch): kept, flagged, not shown
+    page = (tmp_path / "report.html").read_text(encoding="utf-8")
+    section = page[page.index('<details class="part" id="mutation">'):page.index('<h2>Addons')]
+    assert "<span class=\"psum\">nothing measured on today's code · 1 out of date</span>" in section
+    assert ("Out of date, not shown: <code>my_addon</code>: their code changed since <code>jsa mutation</code> "
+            "measured it. Their results are kept, shown again once measured again (<code>jsa mutation my_addon</code>) "
+            "or when the code is back (the branch they were measured on).") in section
+    assert "rkind" not in section and "they can go" not in section  # no score; its reviewed change is not stale
+    assert 'data-key="mutation"' not in page and "new change(s) no test notices" not in page  # table, attention
+    assert "gone" not in section  # an addon no longer in the codebase: left out
+    assert "🧬 Mutation testing out of date, not shown (their code changed): my_addon" in capsys.readouterr().out
+    assert json.loads((tmp_path / "mutation" / "my_addon.json").read_text())["code"] == "f1"  # the data is kept
+    write("f1")  # the code is back (the branch it was measured on): shown again
+    page = (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "Out of date" not in page and '<span class="rkind">33% of the changes reached · 25% of all</span>' in page
+    current, outdated = report.current_mutation({"a": {"mutants": []}}, {"a": {"fingerprint": "x"}})
+    assert current == {} and list(outdated) == ["a"]  # measured by jsa 0.46 or older: no code recorded, out of date
 
 
 def test_the_report_names_every_rule_of_the_mutator():
@@ -307,12 +336,12 @@ def test_the_reviewed_lines_matching_no_missed_change_anymore_can_go():
 def test_mutation_needs_linux_and_addons(monkeypatch, capsys):
     monkeypatch.setattr(mutation.sys, "platform", "win32")
     with pytest.raises(typer.Exit):
-        mutation.mutation(["a"], "19", 0, False)
+        mutation.mutation(["a"], "19", 0, False, None)
     assert "runs on Linux only" in capsys.readouterr().out
     monkeypatch.setattr(mutation.sys, "platform", "linux")
     monkeypatch.setattr(config, "load_config", lambda required=True: {})
     with pytest.raises(typer.Exit):
-        mutation.mutation(None, "19", 0, False)
+        mutation.mutation(None, "19", 0, False, None)
     assert "Which addons?" in capsys.readouterr().out
 
 
@@ -329,7 +358,7 @@ def test_mutation_without_a_profile_takes_the_one_of_the_addons_version(tmp_path
     for profile in (None, "17"):
         chosen.clear()
         with pytest.raises(typer.Exit):
-            mutation.mutation(["a"], profile, 0, False)
+            mutation.mutation(["a"], profile, 0, False, None)
         assert chosen[-1] == (profile or "19")  # -p always wins; without it, the profile of the addons' version
 
 
@@ -341,3 +370,56 @@ def test_a_change_no_test_notices_anymore_is_new():
     first = [{"id": "a", "status": "survived"}]
     mutation.mark_new(first, {})
     assert "new" not in first[0]  # a first measure: nothing to compare with
+
+
+def test_the_addons_named_measured_or_all(tmp_path, monkeypatch, capsys):
+    for name, installable in (("a", True), ("b", True), ("off", False)):
+        (tmp_path / "roots" / name).mkdir(parents=True)
+        (tmp_path / "roots" / name / "__manifest__.py").write_text(f"{{'name': '{name}', 'installable': {installable}}}")
+    (tmp_path / "out" / "mutation").mkdir(parents=True)
+    for name in ("b", "gone"):  # measured before; 'gone' is no longer in the codebase
+        (tmp_path / "out" / "mutation" / f"{name}.json").write_text(json.dumps({"addon": name, "mutants": []}))
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path / "roots"])
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "out")
+    conf = {"mutation": {"addons": ["a"]}}
+    assert mutation.addons_of(conf) == ["a"]  # [mutation] addons of config.toml
+    assert mutation.addons_of(conf, ["b"]) == ["b"]
+    assert mutation.addons_of(conf, scope="measured") == ["b"]
+    assert mutation.addons_of(conf, scope="all") == ["a", "b"]  # not the one that is not installable
+    for names, scope, why in ((["a"], "all", "Name the addons or give --addons, not both"),
+                              (None, "every", "'every': the addons are 'measured'")):
+        with pytest.raises(typer.Exit):
+            mutation.addons_of(conf, names, scope)
+        assert why in capsys.readouterr().out
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "nothing")
+    with pytest.raises(typer.Exit):
+        mutation.addons_of(conf, scope="measured")
+    assert "No addon measured by jsa mutation yet" in capsys.readouterr().out
+
+
+def test_structure_runs_jsa_mutation_first_then_makes_one_report(tmp_path, monkeypatch, capsys):
+    codebase = mutation.codebase
+    calls = []
+    monkeypatch.setattr(mutation.sys, "platform", "linux")
+    monkeypatch.setattr(config, "load_config", lambda: {"profiles": {"19": {}}})
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path])
+    monkeypatch.setattr(mutation, "addons_of", lambda conf, names=None, scope=None: calls.append(("addons", scope)) or ["a"])
+    monkeypatch.setattr(codebase, "profile_of_addons", lambda conf, roots: calls.append("profile") or "19")
+    monkeypatch.setattr(codebase, "coverage_profile_of", lambda name, conf: {"name": name})
+    monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: calls.append(("report", args[3], bool(args[4]))))
+    failed = []
+    monkeypatch.setattr(mutation, "measure_addons", lambda conf, names, profile, workers=0, measure_all=False:
+                        calls.append(("mutation", names, profile, measure_all)) or failed)
+    run = lambda scope, coverage=True: codebase.structure(coverage_enabled=coverage, profile=None, standard_tests=False,
+                                                          measure_all=True, mutation_scope=scope, open_it=False)
+    run("measured")  # the addons checked first, the profile chosen once, mutation testing, then one report
+    assert calls == [("addons", "measured"), "profile", ("mutation", ["a"], "19", True), ("report", "19", True)]
+    calls.clear()
+    run("no", coverage=False)  # by default: no mutation testing, no profile needed
+    assert calls == [("report", None, False)]
+    calls.clear()
+    failed.append("a")  # an addon that could not be measured: the report is still made, then exit 1
+    with pytest.raises(typer.Exit):
+        run("all", coverage=False)
+    assert calls[-1] == ("report", "19", False) and "❌ jsa mutation could not measure: a" in capsys.readouterr().out
+

@@ -205,6 +205,8 @@ def structure(
     standard_tests: bool = typer.Option(False, "--standard-tests", help="With -c: also run the tests of the standard modules "
                                         "your addons need, with your addons installed, like odoo.sh (in the whole run; long)"),
     measure_all: bool = typer.Option(False, "--all", "-a", help="Measure every addon, even those unchanged since the last measure"),
+    mutation_scope: str = typer.Option("no", "--mutation", help="Also run jsa mutation first (Linux / WSL): 'measured' "
+                                       "(the addons it already measured) or 'all' (every addon); 'no' by default"),
     open_it: bool = typer.Option(False, "--open", "-o", help="Open the report in the browser when it is ready"),
 ):
     """Generate the structure of the custom codebase (addons folders from config.toml).
@@ -225,19 +227,27 @@ def structure(
         typer.echo(f"❌ Set [codebase] addons_roots in {config.settings_file()} to existing folders"
                    + (f" (not found: {', '.join(missing)})" if missing else ""))
         raise typer.Exit(code=1)
-    coverage_profile = None
-    if coverage_enabled:
-        profile = profile or profile_of_addons(conf, roots)
-        coverage_profile = coverage_profile_of(profile, conf)
     if standard_tests and not coverage_enabled:
         typer.echo("❌ --standard-tests needs --coverage/-c.")
         raise typer.Exit(code=1)
+    mutating = mutation_scope != "no"
+    if mutating:
+        from . import mutation  # it imports this module
+        mutation.require_linux()
+        names = mutation.addons_of(conf, scope=mutation_scope)  # checked before anything runs
+    if coverage_enabled or mutating:
+        profile = profile or profile_of_addons(conf, roots)
+    coverage_profile = coverage_profile_of(profile, conf) if coverage_enabled else None
+    failed = mutation.measure_addons(conf, names, profile, measure_all=measure_all) if mutating else []
     analyse(conf, roots, config.ANALYSIS_DIR, profile, coverage_profile,
             measure_all or standard_tests, standard_tests, measures, trends)  # --standard-tests: a full run is asked for
     if open_it:
         open_report()
     else:
         typer.echo("   Open it with: jsa report")
+    if failed:
+        typer.echo(f"❌ jsa mutation could not measure: {', '.join(failed)}")
+        raise typer.Exit(code=1)
 
 
 def test_timeout(conf: dict, warn: bool = False) -> float:

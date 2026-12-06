@@ -347,7 +347,13 @@ mutant: `>` becomes `<=`, `and` becomes `or`, a `not` is removed, a condition is
 a number changes, a call or an assignment to a field is removed, records returned are returned empty, ...) and runs
 the tests that reach it. A change that no test notices is listed in the
 report: "If `move._post()` is removed, no test fails". Meant for your critical addons (`[mutation] addons` of
-`config.toml` when none is given); Linux only (WSL).
+`config.toml` when none is given); Linux only (WSL). Many at once: `jsa mutation --addons measured` (those it already
+measured) or `--addons all`, or with the report: `jsa structure -c --mutation measured` (mutation testing first, then
+one report).
+- Out of date: a result is shown only on the code it was measured on (the addon and the custom addons it depends on,
+  like the coverage). When that code changed (another branch, a commit), the report shows no score for it and says
+  it is out of date; the result is kept, and shown again once measured again or when the code is back (the branch it
+  was measured on).
 - How long: Odoo is loaded once, then each mutant runs in a copy of it (fork), with only the tests that reach it, on
   several workers (`-w`, each an Odoo with its own database). Measured: 2 minutes for an addon of 800 lines, 3 when
   its test classes build a lot of data (accounting). The addons that did not change (nor those they depend on, Odoo,
