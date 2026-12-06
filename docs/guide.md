@@ -366,7 +366,10 @@ report: "If `move._post()` is removed, no test fails". Meant for your critical a
   by a real install with that change. Browser tests (tours) are not run: what only they check shows as not noticed
   (the report says how many). Some changes cannot matter at all (a fast and a slow path giving the same result): in
   the prototype, about 3 in 100; when one is listed, copy its lines into `reviewed.toml` and say why in `reason`
-  (`[[mutation]]`, like the security review): it is shown folded.
+  (`[[mutation]]`, like the security review): it is shown folded. Its id stays the same when lines move or the code
+  is reformatted; it changes when the code of the change itself, its method or its file changes (then it is listed
+  again, to review). A line that matches no change the tests miss anymore (its code changed or was removed, or a
+  test notices it now) is pointed out at the end of the section: it can go.
 - In the report: a fold per addon with its two scores, of the changes reached (the share of the changes its tests
   run that a test noticed: how well they check what they run) and of all its changes (those in code no test runs count
   as not noticed: what other tools call the mutation score); the changes not noticed, by function, those new since its

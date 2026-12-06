@@ -786,8 +786,15 @@ def _mutation(results: dict, reviewed: dict) -> str:
                      f'<div class="mbody">{body}</div></details>')
     summary = ((f"{total} change(s) no test notices" if total else "every change the tests reach is noticed")
                + (f' (<span class="neg">+{total_new} new</span>)' if total_new else "") + f" · {len(results)} addon(s)")
+    # the [[mutation]] lines of reviewed.toml whose change no test misses anymore (the user's request 2026-12-06, like
+    # the security review): its code changed or was removed (a new id), a test notices it now, its addon not measured
+    missed = {m['id'] for result in results.values() for m in result.get('mutants', []) if m.get('status') == 'survived'}
+    stale = sorted(reviewed.keys() - missed)
+    tail = (f'<p class="meta">{len(stale)} <code>[[mutation]]</code> line(s) of <code>reviewed.toml</code> match no change '
+            f'the tests miss anymore (the code changed or was removed, or a test notices it now), they can go: '
+            + ", ".join(f"<code>{E(i)}</code>" for i in stale) + '</p>') if stale else ""
     return _part('mutation', 'Mutation testing: untested behaviour', summary,
-                 MUTATION_SCORES + _how_mutants() + "".join(folds))
+                 MUTATION_SCORES + _how_mutants() + "".join(folds) + tail)
 
 
 # the two scores of an addon (the user, 2026-11-27: their formulas, not what mutation testing is)

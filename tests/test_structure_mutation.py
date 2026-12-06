@@ -295,6 +295,15 @@ def test_reviewed_changes_in_their_own_section(tmp_path, capsys):
     assert "[[mutation]] #1 (m): say in reason why it is fine" in capsys.readouterr().out
 
 
+def test_the_reviewed_lines_matching_no_missed_change_anymore_can_go():
+    reviewed = {"bbbbbbbbbb": "still missed", "cccccccccc": "a test notices it now", "zzzzzzzzzz": "its code changed"}
+    section = report_html._mutation({"my_addon": RESULT}, reviewed)
+    assert ('2 <code>[[mutation]]</code> line(s) of <code>reviewed.toml</code> match no change the tests miss anymore '
+            '(the code changed or was removed, or a test notices it now), they can go: <code>cccccccccc</code>, '
+            '<code>zzzzzzzzzz</code>') in section
+    assert "they can go" not in report_html._mutation({"my_addon": RESULT}, {"bbbbbbbbbb": "still missed"})
+
+
 def test_mutation_needs_linux_and_addons(monkeypatch, capsys):
     monkeypatch.setattr(mutation.sys, "platform", "win32")
     with pytest.raises(typer.Exit):
