@@ -210,6 +210,8 @@ def structure(
     database_name: Optional[str] = typer.Option(None, "--database", "-d", help="Also scan this database (read only): "
                                                 "what it holds that the code does not, its enterprise modules, its "
                                                 "groups and access rights"),
+    with_code: bool = typer.Option(False, "--compare", help="With -d: also install the same modules from the code in a "
+                                   "temporary database and list the records of the modules that differ (minutes)"),
     open_it: bool = typer.Option(False, "--open", "-o", help="Open the report in the browser when it is ready"),
 ):
     """Generate the structure of the custom codebase (addons folders from config.toml).
@@ -233,6 +235,9 @@ def structure(
     if standard_tests and not coverage_enabled:
         typer.echo("❌ --standard-tests needs --coverage/-c.")
         raise typer.Exit(code=1)
+    if with_code and not database_name:
+        typer.echo("❌ --compare needs -d <database>.")
+        raise typer.Exit(code=1)
     if database_name and not pg.exists(database_name):
         typer.echo(f"❌ No database '{database_name}' (jsa list shows them)")
         raise typer.Exit(code=1)
@@ -246,7 +251,7 @@ def structure(
     coverage_profile = coverage_profile_of(profile, conf) if coverage_enabled else None
     failed = mutation.measure_addons(conf, names, profile, measure_all=measure_all) if mutating else []
     if database_name:  # saved: the report shows the last database scanned (also when made again without -d)
-        database.scan(database_name, profile, config.load_profile(profile, conf), roots, config.ANALYSIS_DIR)
+        database.scan(database_name, profile, config.load_profile(profile, conf), roots, config.ANALYSIS_DIR, with_code)
     analyse(conf, roots, config.ANALYSIS_DIR, profile, coverage_profile,
             measure_all or standard_tests, standard_tests, measures, trends)  # --standard-tests: a full run is asked for
     if open_it:

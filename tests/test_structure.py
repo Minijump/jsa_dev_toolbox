@@ -617,5 +617,5 @@ def test_without_a_profile_the_one_running_the_odoo_version_of_the_addons(tmp_pa
     monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: None)
     for profile in (None, "old"):
         codebase.structure(coverage_enabled=True, profile=profile, standard_tests=False, measure_all=False,
-                           mutation_scope="no", database_name=None, open_it=False)
+                           mutation_scope="no", database_name=None, with_code=False, open_it=False)
     assert chosen == ["new", "old"]

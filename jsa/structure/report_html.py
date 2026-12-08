@@ -1036,32 +1036,41 @@ def _db_not_in_code(scan: dict) -> str:
         if not mine:
             continue
         news = sum(1 for i in mine if i.get('new'))
-        edited, modules = key == 'edited', key == 'modules'
-        head = ('<th>Kind</th><th>Name</th><th>Model</th>' + ('' if modules else '<th>XML id</th>')
-                + ('' if modules else f'<th>{"Edited" if edited else "Created"}</th>') + ('<th>At the next update</th>' if edited else ''))
+        edited, modules, changed = key in ('edited', 'changed'), key == 'modules', key == 'changed'
+        head = ('<th>Kind</th><th>Name</th>' + ('' if changed else '<th>Model</th>') + ('' if modules else '<th>XML id</th>')
+                + ('<th>What differs</th>' if changed else '')
+                + ('' if modules else f'<th>{"Last change" if edited else "Created"}</th>') + ('<th>At the next update</th>' if edited else ''))
         rows = "".join(
             f'<tr><td>{E(i["kind"])}</td><td>{"<span class=tag>new</span>" if i.get("new") else ""}<b>{E(i["name"])}</b>'
             + (f'<pre>{E(i["code"])}</pre>' if i.get('code') else '') + '</td>'
-            + '<td>' + (f'<code>{E(i["about"])}</code>' if i["about"] else '') + '</td>'
-            + ('' if modules else f'<td class="src">{E(i["xml"] or "none (made by hand)")}</td><td class="src">{E(i["when"])}</td>')
+            + ('' if changed else '<td>' + (f'<code>{E(i["about"])}</code>' if i["about"] else '') + '</td>')
+            + ('' if modules else f'<td class="src">{E(i["xml"] or "none (made by hand)")}</td>')
+            + (f'<td>{E(i.get("what", ""))}</td>' if changed else '')
+            + ('' if modules else f'<td class="src">{E(i["when"])}</td>')
             + (f'<td class="src">{E(i.get("update", ""))}</td>' if edited else '') + '</tr>' for i in mine)
         folds.append(f'<details class="rule dbkind {key}"><summary><span class="rname">{E(title)}</span><span class="rkind">'
                      f'{len(mine)}' + (f' (<span class="neg">+{news} new</span>)' if news else '') + '</span>'
                      '<span class="rcount"></span></summary>' + (f'<div class="why2">{E(why)}</div>' if why else '')
+                     + (f'<div class="why2">Compared on {E(str(scan["compared"])[:16].replace("T", " "))}.</div>'
+                        if changed and scan.get('compared') else '')
                      + f'<table class="items plain"><tr>{head}</tr>{rows}</table></details>')
     new = sum(1 for i in items if i.get('new'))
     code = sum(1 for i in items if i['category'] == 'code')
     studio = sum(1 for i in items if i['category'] == 'studio')
-    summary = (f"{len(items)} thing(s) not in the code" if items else "everything comes from the code") + (
+    differ = sum(1 for i in items if i['category'] == 'changed')
+    summary = (f"{len(items) - differ} thing(s) not in the code" if len(items) > differ else "everything comes from the code") + (
         f' (<span class="neg">+{new} new</span> since its previous scan)' if new else "") + (
-        f" · {code} holding Python code" if code else "") + (f" · {studio} made with Studio" if studio else "")
+        f" · {code} holding Python code" if code else "") + (f" · {studio} made with Studio" if studio else "") + (
+        f" · {differ} record(s) of the modules differ from the code" if differ else "")
     intro = (f'<p class="meta" style="margin:0 0 10px">Database <b>{db}</b>, scanned {_db_when(scan)}'
              + (f' (Odoo {E(str(scan["odoo"]))})' if scan.get('odoo') else '')
              + ': the records no addon defines (no XML id, or one of <code>__export__</code>, <code>__import__</code>, '
-               '<code>studio_customization</code>), the views of the modules edited by hand, the modules out of step '
-               'with the code' + (f' and the addons paths of the profile <b>{E(str(scan["profile"]))}</b>' if scan.get('profile') else '')
+               '<code>studio_customization</code>), the views of the modules edited by hand'
+             + (', the records of the modules that differ from the code' if scan.get('compared') else '')
+             + ', the modules out of step with the code' + (f' and the addons paths of the profile <b>{E(str(scan["profile"]))}</b>' if scan.get('profile') else '')
              + '. Left out, Odoo makes them itself: the website pages and their edits, the fields of the analytic plans. '
-               '<code>jsa structure -d &lt;db&gt;</code> scans a database again.</p>')
+               '<code>jsa structure -d &lt;db&gt;</code> scans a database again, with <code>--compare</code> also '
+               'compares its records with a fresh install of the code (minutes).</p>')
     return _part('dbonly', f'Database {scan["db"]}: what is not in the code', summary, intro + "".join(folds))
 
 

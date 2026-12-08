@@ -7,7 +7,16 @@ of their module puts the code's version back, unless their record is noupdate), 
 path, the addons of the code not installed. Left out, Odoo makes them itself: website views (pages, edits of the
 website builder), the fields of the analytic plans (x_planN_id), the view of the users' groups (base.user_groups_view).
 The scan is saved in <analysis folder>/database/<db>.json; the report shows the last one made.
+
+--compare (`compare`): the same modules are installed in a temporary database from the code checked out (no demo
+data, minutes), and the records of the modules (`compared_kinds`, their values that matter) are compared by XML id:
+those whose values differ, those deleted here. A noupdate record that differs was edited here, or its module changed
+it since this database installed it (an update never puts it back); the others are set back by the next update of
+their module, for the values its files give. The comparison is kept with the scan until the next --compare.
 """
+import difflib
+import tempfile
+import uuid
 import json
 import re
 from datetime import datetime
@@ -16,7 +25,7 @@ from typing import Optional
 
 import typer
 
-from ..core import config, odoo_db
+from ..core import config, odoo, odoo_db, pg
 from ..core.addons import find_addons, profile_addons, read_manifests
 
 MARKS = ("__export__", "__import__", "studio_customization")  # XML ids that are not of a module of the code
@@ -29,6 +38,9 @@ CATEGORIES = (
     ("studio", "Made with Studio", "breaks or is lost when what it changes moves in an upgrade"),
     ("edited", "Views of the modules edited in the database",
      "the next update of their module puts the code's version back (the edit is lost), unless their record is noupdate"),
+    ("changed", "Records of the modules that differ from the code",
+     "compared with a fresh install of the same modules from the code checked out (jsa structure -d <db> --compare); "
+     "Odoo's settings change some of them (what Role / User implies, the groups of new users)"),
     ("fields", "Fields and models added in the database (not with Studio)", ""),
     ("security", "Security set in the database", "see the groups and access part"),
     ("ui", "Views, actions, menus, reports and templates made in the database", ""),
@@ -287,6 +299,153 @@ def groups_dot(data: dict) -> Optional[str]:
     return "\n".join(lines)
 
 
+# ---------- --compare: the records of the modules, against a fresh install of the code ----------
+
+
+def xml_id_of(model: str, ident: str, made_here: str) -> str:
+    """SQL: the XML id of a related record, so that two databases compare (their ids differ); `made_here` when it has
+    none (made in this database)."""
+    return (f"COALESCE((SELECT x.module || '.' || x.name FROM ir_model_data x WHERE x.model = {model} AND "
+            f"x.res_id = {ident} AND x.module NOT IN ({marks_sql()}) ORDER BY x.id LIMIT 1), {made_here})")
+
+
+def compared_kinds(cols: dict) -> list[tuple]:
+    """The records of the modules compared with a fresh install: (model, table, label, name, filter, {value: SQL}),
+    only their values that matter (not dates, counters, computed ones); those whose table exists."""
+    text = lambda table, column: (f"(t.{column}->>'en_US')" if cols.get(table, {}).get(column) == 'jsonb'
+                                  else f"t.{column}" if column in cols.get(table, {}) else "NULL")
+    group = lambda ident: xml_id_of("'res.groups'", ident,
+                                    f"'made here: ' || (SELECT g.name->>'en_US' FROM res_groups g WHERE g.id = {ident})")
+    groups = lambda rel, own, other: f"ARRAY(SELECT {group('r.' + other)} FROM {rel} r WHERE r.{own} = t.id ORDER BY 1)"
+    perms = {p: f"t.{p}" for p in ("perm_read", "perm_write", "perm_create", "perm_unlink")}
+    views = "t.website_id IS NULL" if 'website_id' in cols.get('ir_ui_view', {}) else "TRUE"
+    action = ("CASE WHEN t.action IS NULL THEN NULL ELSE " + xml_id_of(
+        "split_part(t.action, ',', 1)", "NULLIF(split_part(t.action, ',', 2), '')::int", "t.action") + " END")
+    kinds = [
+        ("res.groups", "res_groups", "Group", text('res_groups', 'name'), "TRUE",
+         {"name": text('res_groups', 'name'), "implies": groups("res_groups_implied_rel", "gid", "hid")}),
+        ("ir.model.access", "ir_model_access", "Access right", "t.name", "TRUE",
+         {**perms, "active": "t.active", "group": f"CASE WHEN t.group_id IS NULL THEN NULL ELSE {group('t.group_id')} END"}),
+        ("ir.rule", "ir_rule", "Record rule", "t.name", "TRUE",
+         {**perms, "active": "t.active", "domain": "t.domain_force",
+          "groups": groups("rule_group_rel", "rule_group_id", "group_id")}),
+        ("ir.ui.view", "ir_ui_view", "View", "t.name", views,
+         {"active": "t.active", "priority": "t.priority", "mode": "t.mode",
+          "inherits": "CASE WHEN t.inherit_id IS NULL THEN NULL ELSE "
+                      + xml_id_of("'ir.ui.view'", "t.inherit_id", "'made here'") + " END"}),
+        ("ir.ui.menu", "ir_ui_menu", "Menu", text('ir_ui_menu', 'name'), "TRUE",
+         {"active": "t.active", "sequence": "t.sequence", "action": action,
+          "parent": "CASE WHEN t.parent_id IS NULL THEN NULL ELSE " + xml_id_of("'ir.ui.menu'", "t.parent_id", "'made here'") + " END",
+          "groups": groups("ir_ui_menu_group_rel", "menu_id", "gid")}),
+        ("ir.actions.act_window", "ir_act_window", "Window action", text('ir_act_window', 'name'), "TRUE",
+         {"domain": "t.domain", "context": "t.context", "view_mode": "t.view_mode",
+          "groups": groups("ir_act_window_group_rel", "act_id", "gid")}),
+        ("ir.actions.server", "ir_act_server", "Server action", text('ir_act_server', 'name'), "t.usage = 'ir_actions_server'",
+         {"state": "t.state", "code": "t.code"}),
+        ("ir.cron", "ir_cron", "Scheduled action", "t.cron_name", "TRUE",
+         {"active": "t.active", "interval_number": "t.interval_number", "interval_type": "t.interval_type",
+          "code": "(SELECT s.code FROM ir_act_server s WHERE s.id = t.ir_actions_server_id)"}),
+        ("mail.template", "mail_template", "Mail template", text('mail_template', 'name'), "TRUE",
+         {"subject": text('mail_template', 'subject'), "body": text('mail_template', 'body_html'),
+          "email_from": text('mail_template', 'email_from'), "email_to": text('mail_template', 'email_to'),
+          "partner_to": text('mail_template', 'partner_to'), "active": text('mail_template', 'active')}),
+        ("base.automation", "base_automation", "Automated action", text('base_automation', 'name'), "TRUE",
+         {"active": text('base_automation', 'active'), "trigger": text('base_automation', 'trigger'),
+          "domain": text('base_automation', 'filter_domain')}),
+    ]
+    return [kind for kind in kinds if kind[1] in cols]
+
+
+def module_records(db: str, cols: dict) -> dict[tuple, dict]:
+    """{(label, XML id): its module, noupdate, name, values, last change} of the records of the modules."""
+    found: dict[tuple, dict] = {}
+    for model, table, label, name, where, fields in compared_kinds(cols):
+        values = "json_build_object(" + ", ".join(f"'{key}', {sql}" for key, sql in fields.items()) + ")"
+        sql = (f"SELECT d.module, d.name AS xml, d.noupdate, {name} AS name, {values} AS vals, "
+               f"to_char(t.write_date, 'YYYY-MM-DD') AS day, {PERSON.format('write_uid')} AS who, '{table}' AS tbl "
+               f"FROM {table} t JOIN ir_model_data d ON d.model = '{model}' AND d.res_id = t.id "
+               f"AND d.module NOT IN ({marks_sql()}) WHERE {where} ORDER BY d.id")
+        for row in odoo_db.rows(db, sql):
+            found.setdefault((label, f"{row['module']}.{row['xml']}"), row)
+    return found
+
+
+def same(a, b) -> bool:
+    """Two values equal as Odoo uses them: none and empty alike, text without its outer spaces, lists as sets."""
+    if isinstance(a, list) or isinstance(b, list):
+        return sorted(a or []) == sorted(b or [])
+    blank = lambda v: v in (None, "", False) if not isinstance(v, (int, float)) or isinstance(v, bool) else False
+    if blank(a) and blank(b):
+        return True
+    return (a.strip() if isinstance(a, str) else a) == (b.strip() if isinstance(b, str) else b)
+
+
+def change_text(field: str, code, here) -> str:
+    """'implies: + Billing', "interval_number: 1 → 4", the text as one line when short, else how many lines changed
+    ('code: 3 line(s) changed')."""
+    if isinstance(code, list) or isinstance(here, list):
+        added, removed = sorted(set(here or []) - set(code or [])), sorted(set(code or []) - set(here or []))
+        return f"{field}: " + "; ".join(([f"+ {', '.join(added)}"] if added else []) + ([f"− {', '.join(removed)}"] if removed else []))
+    if isinstance(code, str) and isinstance(here, str):
+        short = lambda text: " ".join(text.split())  # a domain written on several lines in the code
+        if max(len(short(code)), len(short(here))) > 200:
+            changed = sum(1 for line in difflib.ndiff(code.splitlines(), here.splitlines()) if line[:1] in "+-")
+            return f"{field}: {changed} line(s) changed"
+        code, here = short(code), short(here)
+    show = lambda v: "yes" if v is True else "no" if v is False else "none" if v in (None, "") else repr(v) if isinstance(v, str) else str(v)
+    return f"{field}: {show(code)} → {show(here)}"
+
+
+def differences(here: dict, code: dict) -> list[dict]:
+    """The records of the modules whose values differ from the code, and those deleted here (only of the modules of
+    the fresh install: those in the code)."""
+    modules = {row['module'] for row in code.values()}
+    items = []
+    for key, mine in sorted(here.items()):
+        theirs = code.get(key)
+        if theirs is None or mine['module'] not in modules:
+            continue  # no longer in the code, or its module is not in it: not compared
+        changes = [change_text(field, theirs['vals'].get(field), value) for field, value in mine['vals'].items()
+                   if not same(theirs['vals'].get(field), value)]
+        if changes:
+            items.append({'id': f"changed:{key[1]}:{key[0]}", 'category': 'changed', 'kind': key[0], 'name': mine['name'] or "",
+                          'about': "", 'xml': key[1], 'when': ", ".join(x for x in (mine['day'], mine['who']) if x),
+                          'code': None, 'what': "; ".join(changes),
+                          'update': ("kept: noupdate (edited here, or changed in the code since it was installed)"
+                                     if mine['noupdate'] else f"set back by the next update of {mine['module']}, "
+                                                              "for the values its files give")})
+    for key, theirs in sorted(code.items()):
+        if key not in here and any(row['module'] == theirs['module'] for row in here.values()):
+            items.append({'id': f"changed:{key[1]}:{key[0]}", 'category': 'changed', 'kind': key[0], 'name': theirs['name'] or "",
+                          'about': "", 'xml': key[1], 'when': "", 'code': None, 'what': "deleted in the database",
+                          'update': "kept: noupdate" if theirs['noupdate'] else f"may come back at the next update of {theirs['module']}"})
+    return items
+
+
+def compare(db: str, profile: dict, roots: list[Path], out_dir: Path, cols: dict) -> Optional[list[dict]]:
+    """The same modules installed in a temporary database from the code (no demo data), then compared; None when
+    they could not be installed (said why; Odoo's log next to the scan)."""
+    available = set(profile_addons(profile)) | {a.name for a in find_addons(roots)}
+    modules = sorted(odoo_db.installed_modules(db) & available)
+    log = folder(out_dir) / f"{db}_compare.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("", encoding="utf-8")
+    fresh = f"{profile['db_prefix']}_ref_{uuid.uuid4().hex[:6]}"
+    typer.echo(f"🧪 {db}: the {len(modules)} modules installed in a fresh database from the code, to compare "
+               f"(no demo data; Odoo log: {log})")
+    with tempfile.TemporaryDirectory(prefix="jsa_compare_") as tmp:
+        try:
+            pg.createdb(fresh)
+            info = odoo.install(profile, fresh, modules, Path(tmp), log, f"{db}: the same modules, from the code",
+                                odoo_args=odoo.demo_arguments(profile, False))
+            if info.failed:
+                typer.echo(f"⚠️ {db}: not compared, the modules do not install from the code ({info.culprit or 'see ' + str(log)})")
+                return None
+            return differences(module_records(db, cols), module_records(fresh, odoo_db.columns(fresh)))
+        finally:
+            pg.drop_database(fresh, Path(tmp), check=False)
+
+
 # ---------- the scan ----------
 
 
@@ -312,9 +471,10 @@ def last_scan(out_dir: Path) -> Optional[dict]:
     return max(scans, key=lambda s: s.get('date', ''), default=None)
 
 
-def scan(db: str, profile_name: str, profile: dict, roots: list[Path], out_dir: Path) -> dict:
+def scan(db: str, profile_name: str, profile: dict, roots: list[Path], out_dir: Path, with_code: bool = False) -> dict:
     """Reads the database (SQL only) and saves what the report shows; the items not in the previous scan of this
-    database are `new`."""
+    database are `new`. `with_code`: also compare the records of the modules with a fresh install (--compare);
+    without it, the comparison of the previous scan is kept, with its date."""
     cols = odoo_db.columns(db)
     custom = read_manifests(find_addons(roots), warn=False)
     installed = odoo_db.installed_modules(db)
@@ -324,9 +484,18 @@ def scan(db: str, profile_name: str, profile: dict, roots: list[Path], out_dir: 
     before = {i['id'] for i in (previous or {}).get('items', [])}
     for item in items:
         item['new'] = previous is not None and item['id'] not in before
+    compared = (previous or {}).get('compared')
+    kept = [i for i in (previous or {}).get('items', []) if i['category'] == 'changed']
+    if with_code:
+        found = compare(db, profile, roots, out_dir, cols)
+        if found is not None:
+            for item in found:  # new when the previous scan had a comparison without it
+                item['new'] = compared is not None and item['id'] not in before
+            kept, compared = found, datetime.now().isoformat(timespec='seconds')
+    items += [{**i, 'new': i['new'] if with_code else False} for i in kept]
     enterprise = odoo_db.enterprise_modules(db)
     version = odoo_db.rows(db, "SELECT latest_version FROM ir_module_module WHERE name = 'base'")
-    result = {'db': db, 'date': datetime.now().isoformat(timespec='seconds'),
+    result = {'db': db, 'date': datetime.now().isoformat(timespec='seconds'), 'compared': compared,
               'previous': (previous or {}).get('date'), 'profile': profile_name,
               'odoo': (version[0]['latest_version'] or "").split(".")[0] if version else None,
               'items': items, 'groups': groups_of(db, cols, set(custom)),
@@ -337,8 +506,10 @@ def scan(db: str, profile_name: str, profile: dict, roots: list[Path], out_dir: 
     (folder(out_dir) / f"{db}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     new = sum(1 for i in items if i['new'])
     code = sum(1 for i in items if i['category'] == 'code')
-    typer.echo(f"🗄️ Database {db}: {len(items)} thing(s) not in the code" + (f" (+{new} new)" if new else "")
+    differ = sum(1 for i in items if i['category'] == 'changed')
+    typer.echo(f"🗄️ Database {db}: {len(items) - differ} thing(s) not in the code" + (f" (+{new} new)" if new else "")
                + (f", {code} holding Python code" if code else "")
+               + (f", {differ} record(s) of the modules differing from the code" if differ else "")
                + f", {len(result['groups']['findings'])} thing(s) to look at in the groups, "
                f"{sum(len(v) for v in result['enterprise'].values())} enterprise module(s)")
     return result

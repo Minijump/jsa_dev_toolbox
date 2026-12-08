@@ -352,6 +352,16 @@ restored copy of production for example: read only, SQL, no Odoo run, a few seco
   made there, and the modules out of step with the code (installed but in no addons path of the profile, or in your
   addons but not installed). What is new since the previous scan of the same database is tagged, and said in Needs
   attention. Left out, Odoo makes them itself: the website pages and their edits, the fields of the analytic plans.
+- With `--compare` (`jsa structure -d <database> --compare`, minutes): the records of the modules that differ from the
+  code. The modules installed in the database are installed again from the code checked out, in a temporary database
+  without demo data (dropped at the end; Odoo's log in `codebase_analysis/database/<database>_compare.log`), and their
+  records are compared by XML id: groups (their name, what they imply), access rights, record rules, views (active,
+  priority, what they inherit), menus, window actions, server and scheduled actions, mail templates, automated actions.
+  Each one says what differs ("active: yes → no", "implies: + made here: Billing", "deleted in the database") and what
+  the next update of its module does: a noupdate record keeps its value (it was edited here, or its module changed it
+  since this database installed it), the others get back the values their module's files give. Odoo's settings change
+  some of them (what Role / User implies). Check out the code that runs on that database first: otherwise what changed
+  in the code since shows too. The comparison stays in the report until the next `--compare`.
 - Odoo enterprise: the enterprise modules installed, and the modules that need them (what `jsa enterprise` says).
 - Groups and access: what looks wrong (a group of your addons or made in the database implying an administrator group;
   a duplicate link; a record rule that never restricts, because Odoo needs only one of a user's group rules to match

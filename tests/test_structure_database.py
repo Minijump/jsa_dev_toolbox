@@ -200,13 +200,89 @@ def test_structure_scans_the_database_then_makes_the_report(tmp_path, monkeypatc
     monkeypatch.setattr(config, "load_profile", lambda name, conf: {"name": name})
     monkeypatch.setattr(pg, "exists", lambda db: db == "prod")
     monkeypatch.setattr(codebase, "profile_of_addons", lambda conf, roots: calls.append("profile") or "19")
-    monkeypatch.setattr(database, "scan", lambda db, name, profile, roots, out: calls.append(("scan", db, name)))
+    monkeypatch.setattr(database, "scan", lambda db, name, profile, roots, out, with_code: calls.append(("scan", db, name, with_code)))
     monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: calls.append(("report", args[3])))
     run = lambda db: codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, measure_all=False,
-                                        mutation_scope="no", database_name=db, open_it=False)
+                                        mutation_scope="no", database_name=db, with_code=False, open_it=False)
     run("prod")
-    assert calls == ["profile", ("scan", "prod", "19"), ("report", "19")]
+    assert calls == ["profile", ("scan", "prod", "19", False), ("report", "19")]
     calls.clear()
     with pytest.raises(typer.Exit):
         run("nope")
     assert calls == [] and "❌ No database 'nope'" in capsys.readouterr().out  # said before anything runs
+
+
+def row(module, noupdate=False, name="", day="2026-01-05", who="Alice", **vals):
+    return {"module": module, "xml": "x", "noupdate": noupdate, "name": name, "vals": vals, "day": day, "who": who, "tbl": "t"}
+
+
+def test_the_records_of_the_modules_compared_with_the_code():
+    assert database.same(None, "") and database.same(False, None) and database.same(" a ", "a") and database.same(["b", "a"], ["a", "b"])
+    assert not database.same(0, None) and not database.same(1, 4) and not database.same(True, False)
+    assert database.change_text("implies", ["base.group_user"], ["base.group_user", "account.group_account_invoice"]) == \
+        "implies: + account.group_account_invoice"
+    assert database.change_text("groups", ["a", "b"], ["a"]) == "groups: − b"
+    assert database.change_text("interval_number", 1, 4) == "interval_number: 1 → 4"
+    assert database.change_text("active", True, False) == "active: yes → no"
+    assert database.change_text("domain", "[('a', '=', 1)]", "[(1, '=', 1)]") == "domain: \"[('a', '=', 1)]\" → \"[(1, '=', 1)]\""
+    assert database.change_text("domain", "[\n    ('a', '=', 1)\n]", "[(1, '=', 1)]") == "domain: \"[ ('a', '=', 1) ]\" → \"[(1, '=', 1)]\""
+    long = "\n".join(f"line_{n} = {n}" for n in range(20))
+    assert database.change_text("code", long, long.replace("line_3 = 3", "line_3 = 4")) == "code: 2 line(s) changed"
+    code = {("Record rule", "stock.stock_picking_rule"): row("stock", domain="[('company_id', 'in', company_ids)]", active=True),
+            ("Scheduled action", "sale.send_invoice_cron"): row("sale", True, interval_number=1, active=False),
+            ("Access right", "sale.access_sale_order"): row("sale", perm_unlink=False),
+            ("Group", "acme_sale.group_assistant"): row("acme_sale", implies=["base.group_user"]),
+            ("Menu", "hr.menu_root"): row("hr", active=True)}  # hr is not installed here
+    here = {("Record rule", "stock.stock_picking_rule"): row("stock", domain="[(1, '=', 1)]", active=True),
+            ("Scheduled action", "sale.send_invoice_cron"): row("sale", True, name="Send invoices", interval_number=1, active=True),
+            ("Group", "acme_sale.group_assistant"): row("acme_sale", implies=["base.group_user", "made here: ACME / Billing"]),
+            ("View", "acme_old.view_x"): row("acme_old", active=False)}  # its module is not in the code: not compared
+    found = {i["xml"]: i for i in database.differences(here, code)}
+    assert set(found) == {"stock.stock_picking_rule", "sale.send_invoice_cron", "acme_sale.group_assistant", "sale.access_sale_order"}
+    assert found["stock.stock_picking_rule"]["what"] == "domain: \"[('company_id', 'in', company_ids)]\" → \"[(1, '=', 1)]\""
+    assert found["stock.stock_picking_rule"]["update"].startswith("set back by the next update of stock")
+    assert found["sale.send_invoice_cron"]["update"].startswith("kept: noupdate") and found["sale.send_invoice_cron"]["name"] == "Send invoices"
+    assert found["acme_sale.group_assistant"]["what"] == "implies: + made here: ACME / Billing"
+    assert found["sale.access_sale_order"]["what"] == "deleted in the database"  # sale is installed here: deleted
+    assert found["stock.stock_picking_rule"]["when"] == "2026-01-05, Alice" and found["stock.stock_picking_rule"]["category"] == "changed"
+    kinds = {k[0]: k for k in database.compared_kinds({"res_groups": {"name": "jsonb"}, "ir_rule": {}, "ir_ui_view": {},
+                                                       "ir_ui_menu": {"name": "jsonb"}, "mail_template": {"subject": "jsonb"}})}
+    assert set(kinds) == {"res.groups", "ir.rule", "ir.ui.view", "ir.ui.menu", "mail.template"}  # only the tables there
+    assert kinds["mail.template"][5]["email_to"] == "NULL" and kinds["mail.template"][5]["subject"] == "(t.subject->>'en_US')"
+    assert "split_part(t.action, ',', 1)" in kinds["ir.ui.menu"][5]["action"]  # a reference: its XML id, ids differ
+
+
+def test_a_comparison_is_kept_until_the_next_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(odoo_db, "columns", lambda db: {})
+    monkeypatch.setattr(odoo_db, "installed_modules", lambda db: {"base"})
+    monkeypatch.setattr(odoo_db, "enterprise_modules", lambda db: [])
+    monkeypatch.setattr(odoo_db, "rows", lambda db, sql: [{"latest_version": "19.0.1.3"}])
+    monkeypatch.setattr(database, "made_in_database", lambda db, cols: [])
+    monkeypatch.setattr(database, "edited_views", lambda db, cols: [])
+    monkeypatch.setattr(database, "groups_of", lambda db, cols, custom: {**DATA, "findings": []})
+    monkeypatch.setattr(database, "profile_addons", lambda profile: {"base": None})
+    differs = [{"id": "changed:stock.rule:Record rule", "category": "changed", "kind": "Record rule", "name": "r", "about": "",
+                "xml": "stock.rule", "when": "", "code": None, "what": "domain: …", "update": "…"}]
+    monkeypatch.setattr(database, "compare", lambda db, profile, roots, out, cols: [dict(i) for i in differs])
+    scan = lambda with_code: database.scan("prod", "19", {}, [tmp_path], tmp_path, with_code)
+    first = scan(True)
+    assert first["compared"] and [i["new"] for i in first["items"]] == [False]  # a first comparison: nothing new
+    second = scan(False)
+    assert second["compared"] == first["compared"] and [i["xml"] for i in second["items"]] == ["stock.rule"]  # kept
+    differs.append({**differs[0], "id": "changed:sale.cron:Scheduled action", "xml": "sale.cron"})
+    third = scan(True)
+    assert {i["xml"]: i["new"] for i in third["items"]} == {"stock.rule": False, "sale.cron": True}
+    monkeypatch.setattr(database, "compare", lambda *args: None)  # the modules did not install: the last one kept
+    assert [i["xml"] for i in scan(True)["items"]] == ["stock.rule", "sale.cron"]
+    page = report_html._db_not_in_code(scan(False))
+    assert "Records of the modules that differ from the code" in page and "Compared on " in page
+    assert "<th>What differs</th>" in page and "<td>domain: …</td>" in page
+
+
+def test_compare_needs_a_database(monkeypatch, capsys):
+    monkeypatch.setattr(config, "load_config", lambda: {})
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [config.TOOLBOX_DIR])
+    with pytest.raises(typer.Exit):
+        codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, measure_all=False,
+                           mutation_scope="no", database_name=None, with_code=True, open_it=False)
+    assert "--compare needs -d <database>" in capsys.readouterr().out
