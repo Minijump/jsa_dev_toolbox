@@ -10,9 +10,9 @@ from typing import Iterator, Optional
 
 import typer
 
-from ..core import config, odoo, ui
+from ..core import config, odoo, pg, ui
 from ..core.addons import DependencyGraph, files_digest, find_addons, read_manifests, standard_depends
-from . import coverage, report, report_html, security
+from . import coverage, database, report, report_html, security
 
 LOC_EXTENSIONS = {'.py', '.xml', '.js', '.scss', '.css', '.csv'}
 LOC_EXCLUDED_DIRS = {'migrations', 'tests', 'i18n'}
@@ -207,6 +207,9 @@ def structure(
     measure_all: bool = typer.Option(False, "--all", "-a", help="Measure every addon, even those unchanged since the last measure"),
     mutation_scope: str = typer.Option("no", "--mutation", help="Also run jsa mutation first (Linux / WSL): 'measured' "
                                        "(the addons it already measured) or 'all' (every addon); 'no' by default"),
+    database_name: Optional[str] = typer.Option(None, "--database", "-d", help="Also scan this database (read only): "
+                                                "what it holds that the code does not, its enterprise modules, its "
+                                                "groups and access rights"),
     open_it: bool = typer.Option(False, "--open", "-o", help="Open the report in the browser when it is ready"),
 ):
     """Generate the structure of the custom codebase (addons folders from config.toml).
@@ -230,15 +233,20 @@ def structure(
     if standard_tests and not coverage_enabled:
         typer.echo("❌ --standard-tests needs --coverage/-c.")
         raise typer.Exit(code=1)
+    if database_name and not pg.exists(database_name):
+        typer.echo(f"❌ No database '{database_name}' (jsa list shows them)")
+        raise typer.Exit(code=1)
     mutating = mutation_scope != "no"
     if mutating:
         from . import mutation  # it imports this module
         mutation.require_linux()
         names = mutation.addons_of(conf, scope=mutation_scope)  # checked before anything runs
-    if coverage_enabled or mutating:
+    if coverage_enabled or mutating or database_name:
         profile = profile or profile_of_addons(conf, roots)
     coverage_profile = coverage_profile_of(profile, conf) if coverage_enabled else None
     failed = mutation.measure_addons(conf, names, profile, measure_all=measure_all) if mutating else []
+    if database_name:  # saved: the report shows the last database scanned (also when made again without -d)
+        database.scan(database_name, profile, config.load_profile(profile, conf), roots, config.ANALYSIS_DIR)
     analyse(conf, roots, config.ANALYSIS_DIR, profile, coverage_profile,
             measure_all or standard_tests, standard_tests, measures, trends)  # --standard-tests: a full run is asked for
     if open_it:

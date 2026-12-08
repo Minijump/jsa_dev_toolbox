@@ -411,7 +411,8 @@ def test_structure_runs_jsa_mutation_first_then_makes_one_report(tmp_path, monke
     monkeypatch.setattr(mutation, "measure_addons", lambda conf, names, profile, workers=0, measure_all=False:
                         calls.append(("mutation", names, profile, measure_all)) or failed)
     run = lambda scope, coverage=True: codebase.structure(coverage_enabled=coverage, profile=None, standard_tests=False,
-                                                          measure_all=True, mutation_scope=scope, open_it=False)
+                                                          measure_all=True, mutation_scope=scope,
+                                                          database_name=None, open_it=False)
     run("measured")  # the addons checked first, the profile chosen once, mutation testing, then one report
     assert calls == [("addons", "measured"), "profile", ("mutation", ["a"], "19", True), ("report", "19", True)]
     calls.clear()

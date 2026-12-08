@@ -1,0 +1,212 @@
+import json
+
+import pytest
+import typer
+
+from jsa.core import config, odoo_db, pg
+from jsa.structure import codebase, database, report, report_html
+
+# a small database: a group made by hand implies the settings administrator; the warehouse lead implies Inventory /
+# User twice (directly and through ACME / Warehouse); a restricting rule of the key accounts never restricts (they
+# also get All Documents, whose rule lets every record through); a group of nothing
+GROUPS = {
+    "base.group_user": ["Role / User", "std", []],
+    "base.group_erp_manager": ["Administration / Access Rights", "std", ["base.group_user"]],
+    "base.group_system": ["Administration / Settings", "std", ["base.group_erp_manager"]],
+    "sales_team.group_sale_salesman": ["Sales / Own Documents", "std", ["base.group_user"]],
+    "sales_team.group_sale_salesman_all_leads": ["Sales / All Documents", "std", ["sales_team.group_sale_salesman"]],
+    "stock.group_stock_user": ["Inventory / User", "std", ["base.group_user"]],
+    "acme_sale.group_key_account": ["ACME / Key Account", "code", ["sales_team.group_sale_salesman_all_leads"]],
+    "acme_stock.group_warehouse": ["ACME / Warehouse", "code", ["stock.group_stock_user"]],
+    "acme_stock.group_warehouse_lead": ["ACME / Warehouse Lead", "code", ["acme_stock.group_warehouse", "stock.group_stock_user"]],
+    "db:17": ["ACME / Sales Manager (old)", "db", ["base.group_system"]],
+    "db:23": ["ACME / Old team", "db", []],
+}
+DATA = {
+    "groups": GROUPS,
+    "users": {"2": ["Bob", ["acme_sale.group_key_account"]], "3": ["David", ["db:17"]], "4": ["Chloé", ["acme_stock.group_warehouse_lead"]]},
+    "access": [["sale.order", "sales_team.group_sale_salesman", "rwc", "sale.access_sale_order", "std"],
+               ["acme.zone", None, "r", "acme_stock.access_zone_all", "code"]],
+    "rules": [["sale.order", ["sales_team.group_sale_salesman"], "[('user_id', '=', user.id)]", "personal", "std", "rwcd"],
+              ["sale.order", ["sales_team.group_sale_salesman_all_leads"], "[(1, '=', 1)]", "see all", "std", "rwcd"],
+              ["sale.order", ["acme_sale.group_key_account"], "[('partner_id.x_key', '=', user.id)]", "key accounts", "db", "rw"],
+              ["sale.order", [], "[('company_id', 'in', company_ids)]", "companies", "std", "rwcd"]],
+    "menus": {},
+}
+
+
+def test_where_a_record_comes_from():
+    custom = {"acme_sale", "acme_stock"}
+    assert database.origin(None, custom) == "db" and database.origin("__export__", custom) == "db"
+    assert database.origin("studio_customization", custom) == "db" and database.origin("acme_sale", custom) == "code"
+    assert database.origin("sale", custom) == "std"
+    assert database.category("ir.ui.view", "studio_customization", None) == "studio"
+    assert database.category("ir.actions.server", None, "records.write({})") == "code"
+    assert database.category("ir.model.fields", None, None) == "fields"
+    assert database.category("ir.rule", "__export__", None) == "security"
+    assert database.category("ir.ui.menu", None, None) == "ui"
+
+
+def test_the_groups_a_user_was_given():
+    closure = database.closures({k: g[2] for k, g in GROUPS.items()})
+    assert closure["acme_stock.group_warehouse_lead"] >= {"stock.group_stock_user", "base.group_user"}
+    # Odoo 17 also stores the groups implied: only those no other of the user's groups implies were given
+    stored = {"acme_stock.group_warehouse_lead", "acme_stock.group_warehouse", "stock.group_stock_user", "base.group_user"}
+    assert database.given(stored, closure) == ["acme_stock.group_warehouse_lead"]
+    assert database.given({"base.group_user", "stock.group_stock_user"}, closure) == ["stock.group_stock_user"]
+    assert database.closures({"a": ["b"], "b": ["a"]}) == {"a": {"a", "b"}, "b": {"a", "b"}}  # a cycle stops
+    assert database.perms({"perm_read": True, "perm_unlink": True}) == "rd"
+    assert all(database.universal(d) for d in ("[(1, '=', 1)]", '[(1,"=",1)]', "[]", "", None))
+    assert not database.universal("[('user_id', '=', user.id)]")
+
+
+def test_what_looks_wrong_in_the_groups():
+    found = database.findings(DATA)
+    assert ["risk", "db:17", "base.group_system", 1] in found  # David can change every setting
+    assert ["dup", "acme_stock.group_warehouse_lead", "stock.group_stock_user", "acme_stock.group_warehouse"] in found
+    assert ["noeffect", "key accounts", "sale.order", "acme_sale.group_key_account",
+            "sales_team.group_sale_salesman_all_leads"] in found
+    assert ["unused", "db:23"] in found and ["db", ["db:17", "db:23"]] in found
+    # the personal rule of Odoo restricts the users of Own Documents only: not reported; nor the global rule
+    assert not any(f[0] == "noeffect" and f[1] in ("personal", "companies") for f in found)
+    one_group = {**DATA, "rules": [["m", ["g"], "[('a', '=', 1)]", "narrow", "db", "r"], ["m", ["g"], "[]", "open", "db", "rw"]],
+                 "groups": {"g": ["G", "db", []]}, "users": {}}
+    assert ["noeffect", "narrow", "m", "g", "g"] in database.findings(one_group)  # the same group has both
+    wider = {**one_group, "rules": [["m", ["g"], "[('a', '=', 1)]", "narrow", "db", "rw"], ["m", ["g"], "[]", "open", "db", "r"]]}
+    assert not any(f[0] == "noeffect" for f in database.findings(wider))  # the open rule does not cover write
+
+
+def test_the_graph_of_the_groups():
+    data = {**DATA, "findings": database.findings(DATA)}
+    dot = database.groups_dot(data)
+    assert '"db:17" [label="ACME / Sales Manager (old)", class="db"];' in dot
+    assert '"acme_stock.group_warehouse" [label="ACME / Warehouse", class="code"];' in dot
+    assert '"stock.group_stock_user" [label="Inventory / User", class="std"];' in dot  # linked to a custom one
+    assert '"base.group_erp_manager"' not in dot  # not linked to a custom one: left out
+    assert '"db:17" -> "base.group_system" [class="risk"];' in dot
+    assert '"acme_stock.group_warehouse_lead" -> "stock.group_stock_user" [class="dup"];' in dot
+    assert database.groups_dot({"groups": {"base.group_user": ["User", "std", []]}, "findings": []}) is None
+    assert database.dot_label('A "quoted" name') == 'A \\"quoted\\" name'
+
+
+def test_what_is_made_in_the_database(monkeypatch):
+    cols = {"ir_act_server": {"name": "jsonb", "usage": "character varying"}, "ir_cron": {}, "ir_ui_view": {"website_id": "integer"},
+            "ir_model_fields": {}, "ir_model": {}, "res_groups": {"privilege_id": "integer", "name": "jsonb"},
+            "ir_model_access": {}, "ir_rule": {}, "ir_act_window": {}, "ir_act_report_xml": {}, "ir_ui_menu": {}, "mail_template": {}}
+    kinds = {k[0]: k for k in database.made_here(cols)}
+    assert "base.automation" not in kinds and "mail.template" in kinds  # only the tables of the installed modules
+    assert kinds["ir.ui.view"][5] == "t.website_id IS NULL"  # the website pages and their edits left out
+    assert "res_groups_privilege" in kinds["res.groups"][3] and "(t.name->>'en_US')" in kinds["ir.actions.server"][3]
+    assert "ir_module_category" in database.made_here({**cols, "res_groups": {"category_id": "integer"}})[5][3]  # Odoo 17
+    answers = {
+        "ir_act_server t": [{"id": 4, "name": "Recompute", "about": "sale.order", "day": "2026-01-02", "who": "Alice",
+                             "module": None, "xml": None, "code": "records.write({})"}],
+        "ir_ui_view t": [{"id": 9, "name": "Studio view", "about": "res.partner", "day": "2026-01-03", "who": None,
+                          "module": "studio_customization", "xml": "v1", "code": None}],
+        "ir_model_access t": [{"id": 7, "name": "zone read", "about": "acme.zone", "day": None, "who": None,
+                               "module": "__export__", "xml": "access_7", "code": None}],
+    }
+    monkeypatch.setattr(odoo_db, "rows", lambda db, sql: next((v for k, v in answers.items() if f"FROM {k}" in sql), []))
+    items = {i["id"]: i for i in database.made_in_database("db", cols)}
+    assert items["ir_act_server:4"]["category"] == "code" and items["ir_act_server:4"]["when"] == "2026-01-02, Alice"
+    assert items["ir_ui_view:9"]["category"] == "studio" and items["ir_ui_view:9"]["xml"] == "studio_customization.v1"
+    assert items["ir_model_access:7"]["category"] == "security" and items["ir_model_access:7"]["when"] == ""
+    monkeypatch.setattr(odoo_db, "rows", lambda db, sql: [
+        {"id": 1, "name": "res.users.groups", "about": "res.users", "day": "2026-01-01", "who": None, "module": "base",
+         "xml": "user_groups_view", "noupdate": False},
+        {"id": 2, "name": "sale.order.form", "about": "sale.order", "day": "2026-01-04", "who": "Alice", "module": "sale",
+         "xml": "view_order_form", "noupdate": False},
+        {"id": 3, "name": "mail.template.form", "about": "mail.template", "day": "2026-01-05", "who": None,
+         "module": "acme_sale", "xml": "template_form", "noupdate": True}])
+    edited = database.edited_views("db", cols)
+    assert [(i["xml"], i["update"]) for i in edited] == [("sale.view_order_form", "lost at the next update of sale"),
+                                                         ("acme_sale.template_form", "kept (noupdate)")]  # Odoo's own view left out
+    modules = database.module_items({"base", "sale", "acme_old", "acme_sale", "studio_customization"},
+                                    {"acme_sale": {}, "acme_hr": {}, "acme_off": {"installable": False}}, {"base", "sale"})
+    assert [(i["kind"], i["name"]) for i in modules] == [("Installed, in no addons path", "acme_old"),
+                                                         ("In the code, not installed here", "acme_hr")]
+
+
+def test_a_scan_is_saved_and_tags_what_is_new(tmp_path, monkeypatch, capsys):
+    made = [{"id": "ir_rule:1", "category": "security", "kind": "Record rule", "name": "old", "about": "", "xml": None,
+             "when": "", "code": None}]
+    monkeypatch.setattr(odoo_db, "columns", lambda db: {})
+    monkeypatch.setattr(odoo_db, "installed_modules", lambda db: {"base"})
+    monkeypatch.setattr(odoo_db, "enterprise_modules", lambda db: [odoo_db.EnterpriseModule("web_studio", True, [])])
+    monkeypatch.setattr(odoo_db, "rows", lambda db, sql: [{"latest_version": "19.0.1.3"}])
+    monkeypatch.setattr(database, "made_in_database", lambda db, cols: [dict(i) for i in made])
+    monkeypatch.setattr(database, "edited_views", lambda db, cols: [])
+    monkeypatch.setattr(database, "groups_of", lambda db, cols, custom: {**DATA, "findings": []})
+    monkeypatch.setattr(database, "profile_addons", lambda profile: {"base": None})
+    first = database.scan("prod", "19", {}, [tmp_path / "roots"], tmp_path)
+    assert first["odoo"] == "19" and first["profile"] == "19" and not first["items"][0]["new"]  # a first scan: nothing new
+    assert first["enterprise"] == {"needed": [], "apps": ["web_studio"], "others": []}
+    made.append({**made[0], "id": "ir_rule:2", "name": "new one"})
+    second = database.scan("prod", "19", {}, [tmp_path / "roots"], tmp_path)
+    assert [i["new"] for i in second["items"]] == [False, True] and second["previous"] == first["date"]
+    assert "🗄️ Database prod: 2 thing(s) not in the code (+1 new)" in capsys.readouterr().out
+    assert database.last_scan(tmp_path)["date"] == second["date"]
+    (tmp_path / "database" / "broken.json").write_text("{")
+    assert database.last_scan(tmp_path)["db"] == "prod" and database.last_scan(tmp_path / "none") is None
+
+
+SCAN = {"db": "acme_prod", "date": "2026-12-08T10:00:00", "odoo": "19", "profile": "19", "previous": "2026-12-01T10:00:00",
+        "items": [{"id": "ir_act_server:4", "category": "code", "kind": "Server action", "name": "Recompute <margins>",
+                   "about": "sale.order", "xml": None, "when": "2026-01-02, Alice", "code": "for o in records:\n    o.x = 1",
+                   "new": True},
+                  {"id": "ir_ui_view:2", "category": "edited", "kind": "View", "name": "sale.order.form", "about": "sale.order",
+                   "xml": "sale.view_order_form", "when": "2026-01-04, Alice", "code": None, "new": False,
+                   "update": "lost at the next update of sale"},
+                  {"id": "module:acme_hr", "category": "modules", "kind": "In the code, not installed here", "name": "acme_hr",
+                   "about": "", "xml": None, "when": "", "code": None, "new": False}],
+        "enterprise": {"needed": [["stock_barcode", ["acme_stock_barcode"]]], "apps": ["documents"], "others": []},
+        "groups": {**DATA, "findings": database.findings(DATA)}}
+
+
+def test_the_report_of_a_database():
+    page = report_html.render({}, report.summarize({}), None, None, None, [], [], {"groups": "<svg><g class='graph'></g></svg>"},
+                              {"generated_at": "2026-12-08T10:00:00", "database": SCAN})
+    part = page[page.index('<details class="part" id="dbonly">'):page.index('<details class="part" id="dbent">')]
+    assert ('<h2>Database acme_prod: what is not in the code</h2><span class="psum">3 thing(s) not in the code '
+            '(<span class="neg">+1 new</span> since its previous scan) · 1 holding Python code</span>') in part
+    assert part.index("Python code stored in the database") < part.index("Views of the modules edited in the database")
+    assert "<span class=tag>new</span><b>Recompute &lt;margins&gt;</b><pre>for o in records:" in part
+    assert "<td class=\"src\">lost at the next update of sale</td>" in part and "<th>At the next update</th>" in part
+    assert "none (made by hand)" in part and "In the code, not installed here" in part
+    ent = page[page.index('id="dbent"'):page.index('id="dbgroups"')]
+    assert "<td><code>stock_barcode</code></td><td>acme_stock_barcode</td>" in ent and "<code>documents</code>" in ent
+    groups = page[page.index('id="dbgroups"'):]
+    assert ('<span class="k risk">Risk</span><b>ACME / Sales Manager (old)</b> implies <b>Administration / Settings</b>: '
+            'whoever is given it can change every setting, users and access rights included (1 user(s) today).') in groups
+    assert groups.index('class="k risk"') < groups.index('class="k noeffect"') < groups.index('class="k dup"')
+    assert "11 groups (3 of your addons, 2 only in the database) · 3 internal users · 5 thing(s) to look at" in groups
+    assert '<option value="sale.order">' in groups and '<option value="Chloé">' in groups
+    data = json.loads(groups.split('<script type="application/json" id="gdata">')[1].split("</script>")[0])
+    assert data["models"] == ["acme.zone", "sale.order"] and data["users"]["2"] == ["Bob", ["acme_sale.group_key_account"]]
+    assert "(() => {" in page and "#dbgroups .gbox svg" in page  # the explorer, in its own function
+    assert "+1 new</span>" in page and '<a href="#dbonly">1 new thing(s) not in the code</a> in acme_prod' in page  # attention
+    plain = report_html.render({}, report.summarize({}), None, None, None, [], [], {}, {"generated_at": "2026-12-08T10:00:00"})
+    assert 'id="dbonly"' not in plain and "#dbgroups .gbox svg" not in plain and ".gfind" not in plain
+    nothing = {**SCAN, "items": [], "enterprise": {"needed": [], "apps": [], "others": []}}
+    alone = report_html.render({}, report.summarize({}), None, None, None, [], [], {}, {"generated_at": "x", "database": nothing})
+    assert "everything comes from the code" in alone and "no enterprise module installed" in alone
+    assert '<div class="split alone">' in alone and "No group of your addons nor made in the database: no graph" in alone
+
+
+def test_structure_scans_the_database_then_makes_the_report(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(config, "load_config", lambda: {"profiles": {"19": {}}})
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path])
+    monkeypatch.setattr(config, "load_profile", lambda name, conf: {"name": name})
+    monkeypatch.setattr(pg, "exists", lambda db: db == "prod")
+    monkeypatch.setattr(codebase, "profile_of_addons", lambda conf, roots: calls.append("profile") or "19")
+    monkeypatch.setattr(database, "scan", lambda db, name, profile, roots, out: calls.append(("scan", db, name)))
+    monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: calls.append(("report", args[3])))
+    run = lambda db: codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, measure_all=False,
+                                        mutation_scope="no", database_name=db, open_it=False)
+    run("prod")
+    assert calls == ["profile", ("scan", "prod", "19"), ("report", "19")]
+    calls.clear()
+    with pytest.raises(typer.Exit):
+        run("nope")
+    assert calls == [] and "❌ No database 'nope'" in capsys.readouterr().out  # said before anything runs

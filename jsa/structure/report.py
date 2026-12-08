@@ -20,7 +20,7 @@ from typing import Optional
 import typer
 
 from ..core import config
-from . import report_html, security
+from . import database, report_html, security
 from .coverage import NOT_INSTALLABLE, Result
 
 REPORT_FILE = "report.html"
@@ -381,6 +381,9 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
     graphs = {f"{view}{'_dup' if shown else ''}": render_svg(build_dot(loc, dependencies, view == 'all', duplicates, shown))
               for view in ('custom', 'all') for shown in (False, True)}
     graphs['duplicates'] = sorted(f"{name}->{dep}" for name, dep in duplicates)
+    scan = database.last_scan(out_dir)  # jsa structure -d: the last database scanned
+    dot = database.groups_dot(scan['groups']) if scan else None
+    graphs['groups'] = render_svg(dot) if dot else None
     if not graphs['custom']:
         typer.echo("⚠️ graphviz 'dot' not found: report generated without the dependency graph (sudo apt install graphviz)")
 
@@ -392,7 +395,8 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
                                'hidden_runs': len(runs) - len(shown),
                                'measures': list(measures or {}), 'trends': trends or {}, 'reviewed': reviewed,
                                'security_before': before, 'mutation': mutation, 'mutation_outdated': outdated,
-                               'reviewed_changes': reviewed_changes or {}, 'security_off': security_off})
+                               'reviewed_changes': reviewed_changes or {}, 'security_off': security_off,
+                               'database': scan})
     (out_dir / REPORT_FILE).write_text(html, encoding='utf-8')
     (out_dir / STATE_FILE).write_text(json.dumps({'schema': SCHEMA, 'generated_at': now, 'addons': new,
                                                   'standard_tests': standard_tests, 'baseline': old,

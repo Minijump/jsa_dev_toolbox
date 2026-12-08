@@ -341,6 +341,29 @@ recorded with `jsa backfill`: the trend), `coverage_odoo.log` (the full Odoo log
 commit is on the same charts, every Odoo version on the same curve, so the coverage on Odoo 17 and on 19 compare; a
 dashed line marks where the version changes. The `history.jsonl` of jsa 0.39 and older is no longer read.
 
+**A database: what it holds that the code does not.** `jsa structure -d <database>` also scans a database, a
+restored copy of production for example: read only, SQL, no Odoo run, a few seconds. Three parts are added to the report
+(the last database scanned stays in it, also in a report made again without `-d`):
+- What is not in the code: the records no addon defines (no XML id, or one of `__export__`, `__import__`,
+  `studio_customization`), most to look at first: Python code stored in the database (server, scheduled and automated
+  actions: not in git, not reviewed, not tested), what was made with Studio, the views of the modules edited by hand
+  (the next update of their module puts the code's version back, unless their record is noupdate), fields and models
+  added by hand, groups, access rights and record rules made there, views, actions, menus, reports and mail templates
+  made there, and the modules out of step with the code (installed but in no addons path of the profile, or in your
+  addons but not installed). What is new since the previous scan of the same database is tagged, and said in Needs
+  attention. Left out, Odoo makes them itself: the website pages and their edits, the fields of the analytic plans.
+- Odoo enterprise: the enterprise modules installed, and the modules that need them (what `jsa enterprise` says).
+- Groups and access: what looks wrong (a group of your addons or made in the database implying an administrator group;
+  a duplicate link; a record rule that never restricts, because Odoo needs only one of a user's group rules to match
+  and another one lets every record through; a group nobody has, without access right, rule nor menu; the groups made
+  in the database), then an explorer: the graph of your groups and those made in the database, with the standard
+  groups linked to them (A → B: A implies B); type a model to see the groups with an access right of their own and
+  those that get it through the groups they imply; type part of a user's name to see their groups and, with a model,
+  why they can or cannot read, write, create, delete it, and which records (the rules: all of those for every user,
+  and one of those of their groups); click a group for what it implies, its users, menus, access rights (filter on
+  R/W/C/D) and rules, click it again to let it go. Only the active internal users; the report then holds their names:
+  mind it when you share it.
+
 **Mutation testing: what the tests run without checking it.** Coverage says which code the tests run, not whether they
 check what it does. `jsa mutation <addon>...` (the profile chosen like `jsa structure -c`, or `-p <profile>`) changes the code of an addon one small change at a time (a
 mutant: `>` becomes `<=`, `and` becomes `or`, a `not` is removed, a condition is negated (`if lines`), `+` becomes `-`,

@@ -6,25 +6,13 @@
   stores the license of every module: enterprise ones have 'OEEL-1'. Those that matter most are the ones needed by
   non-enterprise (custom, OCA) modules, and the applications, which users work with.
 """
-from dataclasses import dataclass, field
 from typing import Optional
 
 import typer
 
 from ..core import config, pg
+from ..core.odoo_db import EnterpriseModule, enterprise_modules, parse_enterprise  # noqa: F401 (the tests)
 from ..core.addons import find_addons, read_manifests
-
-ENTERPRISE_LICENSE = "OEEL-1"
-ENTERPRISE_QUERY = f"""
-SELECT m.name, m.application, COALESCE(string_agg(d.name, ',' ORDER BY d.name), '')
-  FROM ir_module_module m
-  LEFT JOIN ir_module_module_dependency dep ON dep.name = m.name
-  LEFT JOIN ir_module_module d ON d.id = dep.module_id AND d.state = 'installed'
-                               AND COALESCE(d.license, '') != '{ENTERPRISE_LICENSE}'
- WHERE m.state = 'installed' AND m.license = '{ENTERPRISE_LICENSE}'
- GROUP BY m.name, m.application ORDER BY m.name;
-"""
-
 
 # ---------- pending upgrades ----------
 
@@ -73,21 +61,6 @@ def pending_upgrades_command(db_name: str = typer.Argument(..., help="Database t
 
 # ---------- enterprise modules ----------
 
-@dataclass
-class EnterpriseModule:
-    name: str
-    application: bool = False
-    needed_by: list[str] = field(default_factory=list)  # installed non-enterprise modules depending on it
-
-
-def parse_enterprise(rows: str) -> list[EnterpriseModule]:
-    modules = []
-    for line in rows.splitlines():
-        name, application, needed_by = line.split('|')
-        modules.append(EnterpriseModule(name, application == 't', [n for n in needed_by.split(',') if n]))
-    return modules
-
-
 def describe_enterprise(db_name: str, modules: list[EnterpriseModule]) -> list[str]:
     if not modules:
         return [f"✅ No Odoo enterprise module installed in '{db_name}'"]
@@ -110,7 +83,7 @@ def describe_enterprise(db_name: str, modules: list[EnterpriseModule]) -> list[s
 
 def enterprise(db_name: str = typer.Argument(..., help="Database to look at")):
     """List the Odoo enterprise modules installed in a database, and which non-enterprise modules need them."""
-    for line in describe_enterprise(db_name, parse_enterprise(pg.psql(db_name, ENTERPRISE_QUERY))):
+    for line in describe_enterprise(db_name, enterprise_modules(db_name)):
         typer.echo(line)
 
 
