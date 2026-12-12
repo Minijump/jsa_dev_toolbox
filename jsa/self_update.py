@@ -20,10 +20,15 @@ def _git(*args: str, timeout: int = 30) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=timeout, env=env)
 
 
+DATA = (".toml", ".css", ".js")  # the package data of pyproject.toml: the restore steps, the styles and scripts of the report
+
+
 def _digest(folder: Path) -> dict[str, str]:
-    """Content of the python packages of a folder (the code jsa imports; a non-editable install copies only those)."""
+    """Content of the python packages of a folder and of their data files (what a non-editable install copies)."""
+    package = lambda d: (d / "__init__.py").exists()
     return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(folder.rglob("*.py")) if (p.parent / "__init__.py").exists()}
+            for p in sorted(folder.rglob("*")) if p.is_file() and "__pycache__" not in p.parts
+            and (p.suffix == ".py" and package(p.parent) or p.suffix in DATA and (package(p.parent) or package(p.parent.parent)))}
 
 
 def code_differences(package_dir: Path = PACKAGE_DIR, repo_package_dir: Path = None) -> list[str]:

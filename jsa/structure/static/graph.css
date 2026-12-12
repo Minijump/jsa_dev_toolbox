@@ -1,0 +1,14 @@
+
+.dg .node ellipse,.dg .node polygon{fill:#fcfcfb;stroke:#898781;stroke-width:1;cursor:pointer}
+.dg .node text{fill:#0b0b0b;cursor:pointer}
+.dg .edge path{stroke:#898781}.dg .edge polygon{stroke:#898781;fill:#898781}
+.dg .edge.dup path{stroke:#b4b2a9;stroke-dasharray:2 3}.dg .edge.dup polygon{stroke:#b4b2a9;fill:#b4b2a9}
+.dg .not_installable ellipse{stroke:#d03b3b;stroke-width:3}
+.dg .not_measured ellipse{stroke-dasharray:4 3}
+.dg .std polygon{fill:#f0efec;stroke:#c3c2b7}.dg .std text{fill:#52514e}
+.dg .ent polygon{fill:#ebe9f8;stroke:#4a3aa7;stroke-width:2}.dg .ent text{fill:#2f2578}
+.dg .edge.ent path{stroke:#4a3aa7;stroke-dasharray:5 3}.dg .edge.ent polygon{stroke:#4a3aa7;fill:#4a3aa7}
+.dg .flag circle{fill:#ec835a;stroke:#fcfcfb;stroke-width:1.5}
+.dg .flag text{fill:#fff;font-size:12px;font-weight:700;font-family:Helvetica,Arial,sans-serif}
+.dg.focus .node:not(.on),.dg.focus .edge:not(.on){opacity:.12}
+.dg .edge.on path{stroke:#0b0b0b;stroke-width:2}.dg .edge.on polygon{stroke:#0b0b0b;fill:#0b0b0b}

@@ -4,6 +4,8 @@ Sections: totals, what needs attention, then folded the trend of the commits rec
 review (security.py), mutation testing, the dependencies on Odoo enterprise, the tests of the standard modules; then
 one sortable table of the addons (details on click) and the dependency graph (with or without standard modules).
 Coverage is a continuous color from red (0%) to green (100%). States use a symbol + a label, never the color alone.
+Its styles and scripts are in static/ (report.css, report.js, graph.css; database.css, database.js for jsa structure
+-d), read once into CSS, JS, GRAPH_CSS, DB_CSS, DB_JS and written into the page as they are.
 """
 import json
 import math
@@ -11,10 +13,19 @@ import re
 from collections import Counter
 from datetime import datetime
 from html import escape as E
+from pathlib import Path
 from typing import Optional
 
 from . import database, mutants, report, security
 from .coverage import NO_REPORT, NOT_INSTALLABLE
+
+STATIC = Path(__file__).with_name("static")  # the styles and scripts of the page (package data, see pyproject.toml)
+
+
+def static(name: str) -> str:
+    """A style or script of the page, as written in its file (read as text: the same line endings everywhere)."""
+    return (STATIC / name).read_text(encoding="utf-8")
+
 
 # status: (label, symbol, css class)
 STATUS = {
@@ -31,268 +42,11 @@ def coverage_color(coverage: float) -> str:
 
 
 # style of the dependency graph, relative to the <svg class="dg">: also embedded in the downloaded image
-GRAPH_CSS = """
-.dg .node ellipse,.dg .node polygon{fill:#fcfcfb;stroke:#898781;stroke-width:1;cursor:pointer}
-.dg .node text{fill:#0b0b0b;cursor:pointer}
-.dg .edge path{stroke:#898781}.dg .edge polygon{stroke:#898781;fill:#898781}
-.dg .edge.dup path{stroke:#b4b2a9;stroke-dasharray:2 3}.dg .edge.dup polygon{stroke:#b4b2a9;fill:#b4b2a9}
-.dg .not_installable ellipse{stroke:#d03b3b;stroke-width:3}
-.dg .not_measured ellipse{stroke-dasharray:4 3}
-.dg .std polygon{fill:#f0efec;stroke:#c3c2b7}.dg .std text{fill:#52514e}
-.dg .ent polygon{fill:#ebe9f8;stroke:#4a3aa7;stroke-width:2}.dg .ent text{fill:#2f2578}
-.dg .edge.ent path{stroke:#4a3aa7;stroke-dasharray:5 3}.dg .edge.ent polygon{stroke:#4a3aa7;fill:#4a3aa7}
-.dg .flag circle{fill:#ec835a;stroke:#fcfcfb;stroke-width:1.5}
-.dg .flag text{fill:#fff;font-size:12px;font-weight:700;font-family:Helvetica,Arial,sans-serif}
-.dg.focus .node:not(.on),.dg.focus .edge:not(.on){opacity:.12}
-.dg .edge.on path{stroke:#0b0b0b;stroke-width:2}.dg .edge.on polygon{stroke:#0b0b0b;fill:#0b0b0b}
-"""
+GRAPH_CSS = static("graph.css")
 
-CSS = """
-:root{color-scheme:light;--page:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;
---axis:#c3c2b7;--border:rgba(11,11,11,.10);--accent:#2a78d6;--good:#0ca30c;--serious:#ec835a;--critical:#d03b3b;
---hover:rgba(11,11,11,.04);--ent:#4a3aa7;--line2:#b8641f}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0d0d0d;--surface:#1a1a19;--ink:#fff;--ink2:#c3c2b7;
---grid:#2c2c2a;--axis:#383835;--border:rgba(255,255,255,.10);--accent:#3987e5;--hover:rgba(255,255,255,.05);--ent:#9085e9;--line2:#e8964f}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1280px;margin:0 auto;padding:24px 20px 60px}
-h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 12px}
-.meta{color:var(--ink2);margin:4px 0 20px}.meta.small{font-size:12px;margin:-16px 0 20px}
-section{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:16px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
-.tile{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
-.tile .label{color:var(--ink2);font-size:13px}.tile .value{font-size:28px;font-weight:600;margin:2px 0}
-.tile .sub{color:var(--muted);font-size:12px}
-.st{white-space:nowrap}.st b{font-weight:400;display:inline-block;width:1.3em;text-align:center}
-.good b{color:var(--good)}.serious b{color:var(--serious)}.critical b{color:var(--critical)}.muted b{color:var(--muted)}
-ul{margin:0;padding-left:20px}li{margin:3px 0}
-code{font:12px ui-monospace,Consolas,monospace;background:var(--hover);padding:1px 4px;border-radius:4px}
-.controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
-input[type=search],select,button{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--axis);
-border-radius:6px;padding:5px 9px}
-button{cursor:pointer}button:hover{background:var(--hover)}
-table{border-collapse:collapse;width:100%}
-table.plain th{cursor:default}
-th{text-align:left;color:var(--ink2);font-weight:600;font-size:13px;padding:7px 10px;border-bottom:1px solid var(--axis);
-cursor:pointer;user-select:none;white-space:nowrap}
-th.num,td.num{text-align:right;font-variant-numeric:tabular-nums}
-th[aria-sort=ascending]::after{content:" ▲";font-size:10px}th[aria-sort=descending]::after{content:" ▼";font-size:10px}
-td{padding:7px 10px;border-bottom:1px solid var(--grid);vertical-align:middle}
-tbody.addon>tr:first-child{cursor:pointer}tbody.addon>tr:first-child:hover{background:var(--hover)}
-tbody.addon>tr.detail{display:none}tbody.addon.open>tr.detail{display:table-row}
-tbody.addon.open>tr:first-child td{border-bottom:none}
-.detail td{background:var(--hover);color:var(--ink2);padding:10px 14px 14px 34px}
-.detail h3{font-size:13px;margin:10px 0 4px;color:var(--ink)}.detail h3:first-child{margin-top:0}
-.name::before{content:"▸";display:inline-block;width:16px;color:var(--muted)}
-.open .name::before{content:"▾"}
-.meter{display:inline-block;width:110px;height:8px;border-radius:4px;background:var(--grid);vertical-align:middle;
-margin-right:8px;overflow:hidden}
-.meter span{display:block;height:100%;border-radius:4px}
-.cov{white-space:nowrap;font-variant-numeric:tabular-nums}.whole{display:block;color:var(--muted);font-size:12px}
-.pos{color:var(--good)}.neg{color:var(--critical)}
-.depgraph{background:#fcfcfb;border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:78vh;padding:8px}
-.depgraph svg{display:block;height:auto}
-.ent b{color:var(--ent)}
-.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--ink2);font-size:12px;margin:10px 0 0}
-.legend .grad{display:inline-block;width:120px;height:12px;border-radius:3px;vertical-align:-2px;margin:0 5px;background:linear-gradient(90deg,hsl(0,55%,58%),hsl(60,55%,58%),hsl(120,55%,58%))}
-.legend .dot{background:#ec835a;color:#fff;font-weight:700;font-size:10px;line-height:14px;text-align:center;font-style:normal;border-color:#ec835a}
-.legend i{display:inline-block;width:14px;height:14px;border-radius:50%;vertical-align:-3px;margin-right:4px;border:1px solid #898781}
-details.trend{border-top:1px solid var(--grid)}details.trend:first-child{border-top:none}
-details.trend summary{display:grid;grid-template-columns:10px minmax(120px,290px) 80px 1fr;gap:14px;align-items:baseline;
-padding:9px 0;cursor:pointer;list-style:none}
-details.trend summary::-webkit-details-marker{display:none}
-details.trend summary::before{content:"▸";color:var(--muted)}details.trend[open] summary::before{content:"▾"}
-details.trend summary:hover .tname{color:var(--accent)}
-.tname{font-weight:600}.tnow{font-weight:600;font-variant-numeric:tabular-nums}.tnote{color:var(--ink2);font-size:13px}
-.chart{display:block;width:100%;height:auto;margin:0 0 10px}
-.chart text{fill:var(--muted);font-size:11px}
-.chart .last{fill:var(--ink);font-size:12px;font-weight:600}
-.chart .event line{stroke:var(--ink2);stroke-dasharray:4 3}.chart .event text{fill:var(--ink2);font-size:11px}
-.chart .gridline{stroke:var(--grid)}.chart .axisline{stroke:var(--axis)}
-.chart polyline{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
-.chart .dot{fill:var(--accent);stroke:var(--surface);stroke-width:2}.chart .hit{fill:transparent}
-.chart .hit:hover+.dot{r:6}
-.chart polyline.l1{stroke:var(--line2);stroke-dasharray:7 4}.chart .dot.l1{fill:var(--line2)}.chart .last.l1{fill:var(--line2)}
-.lines{display:flex;gap:16px;color:var(--ink2);font-size:12px;margin-right:auto}.lines i{display:inline-block;width:20px;border-top:2px solid var(--accent);vertical-align:4px;margin-right:6px}.lines i.l1{border-top:2px dashed var(--line2)}
-details.trend svg.full,details.trend.from0 svg.zoomed{display:none}details.trend.from0 svg.full{display:block}
-.axisbar{display:flex;justify-content:flex-end;align-items:center}button.axis{font-size:12px;padding:2px 8px}
-ul.findings{padding:0;margin:8px 0 0}
-.finding{list-style:none;margin:8px 0;padding:8px 12px;border:1px solid var(--grid);border-radius:8px}
-.finding[hidden]{display:none}
-.finding .why{color:var(--ink2);margin:2px 0}
-.finding pre{font:12px ui-monospace,Consolas,monospace;background:var(--hover);padding:4px 8px;border-radius:4px;margin:4px 0 6px;
-white-space:pre-wrap;word-break:break-word}
-.tag{display:inline-block;font-size:11px;font-weight:600;border-radius:4px;padding:0 6px;margin-right:6px;background:var(--serious);color:#fff}
-button.copy{font-size:12px;padding:2px 8px}
-details.rule{border-top:1px solid var(--grid)}
-details.rule>summary{display:grid;grid-template-columns:10px minmax(220px,400px) 120px 1fr;gap:12px;align-items:baseline;
-padding:8px 0;cursor:pointer;list-style:none}
-details.rule>summary::-webkit-details-marker{display:none}
-details.rule>summary::before{content:"▸";color:var(--muted)}details.rule[open]>summary::before{content:"▾"}
-details.rule>summary:hover .rname{color:var(--accent)}
-.rname{font-weight:600}.rkind{color:var(--ink2);font-size:13px}.rcount{font-variant-numeric:tabular-nums}
-details.rule>p{color:var(--ink2);margin:4px 0 6px 22px;max-width:900px}details.rule>ul.findings{margin-left:22px}
-details.reviewed{margin:0 0 10px 22px}details.reviewed>summary{cursor:pointer}
-details.rule.mutated>summary{grid-template-columns:10px minmax(180px,320px) 340px 1fr}.mbody{margin-left:22px}
-.scores{color:var(--ink2);margin:0 0 6px}.scores p{margin:0 0 4px}.scores ul{margin:0 0 6px;padding-left:22px}
-details.how{margin:0 0 12px}details.how>summary{cursor:pointer;color:var(--ink2)}
-details.how table{margin:8px 0}details.how td{vertical-align:top}details.how td:first-child{white-space:nowrap}details.how>p{color:var(--ink2);margin:4px 0 0}
-th.tight,td.tight{width:1%;white-space:nowrap}
-details.part{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:0 18px;margin-bottom:16px}
-details.part>summary{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;padding:14px 0;cursor:pointer;list-style:none}
-details.part>summary::-webkit-details-marker{display:none}
-details.part>summary::before{content:"▸";color:var(--muted)}details.part[open]>summary::before{content:"▾"}
-details.part>summary h2{margin:0}details.part>summary:hover h2{color:var(--accent)}
-.psum{color:var(--ink2)}.pbody{padding:0 0 16px}
-a{color:var(--accent)}
-.whole.bad{color:var(--serious)}
-footer{color:var(--muted);font-size:12px;margin-top:8px}
-"""
+CSS = static("report.css")
 
-JS = r"""
-const D = JSON.parse(document.getElementById('data').textContent);
-// ----- table: open details, sort, filter
-const table = document.getElementById('addons');
-if (table) {
-  table.addEventListener('click', e => {
-    const row = e.target.closest('tbody.addon > tr:first-child');
-    if (row) row.parentNode.classList.toggle('open');
-  });
-  table.querySelectorAll('th').forEach(th => th.addEventListener('click', () => {
-    const key = th.dataset.key, asc = th.getAttribute('aria-sort') !== 'ascending';
-    table.querySelectorAll('th').forEach(o => o.removeAttribute('aria-sort'));
-    th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
-    const value = b => key === 'name' ? b.dataset.name : parseFloat(b.dataset[key]);
-    [...table.querySelectorAll('tbody.addon')]
-      .sort((a, b) => (value(a) > value(b) ? 1 : value(a) < value(b) ? -1 : 0) * (asc ? 1 : -1))
-      .forEach(b => table.appendChild(b));
-  }));
-  const search = document.getElementById('search'), only = document.getElementById('only');
-  const filter = () => table.querySelectorAll('tbody.addon').forEach(b => {
-    const match = only.value === 'enterprise' ? b.dataset.ent > 0 : (!only.value || b.dataset.status === only.value);
-    const shown = b.dataset.name.includes(search.value.trim().toLowerCase()) && match;
-    b.style.display = shown ? '' : 'none';
-  });
-  search.addEventListener('input', filter); only.addEventListener('change', filter);
-}
-// ----- graph (graphviz names its root group "graph": the container is "depgraph", the styled svg is "dg")
-const SVG = 'http://www.w3.org/2000/svg', DUPLICATES = new Set(D.duplicates), painted = [];  // [ellipse, addon]
-document.querySelectorAll('.depgraph').forEach(box => {
-  const svg = box.querySelector('svg'), nodes = {}, edges = [];
-  svg.classList.add('dg');
-  box.querySelectorAll('g.node').forEach(g => {
-    const name = g.querySelector('title').textContent, a = D.addons[name];
-    nodes[name] = g;
-    if (!a) {
-      const ent = D.enterprise.includes(name);
-      g.classList.add('std'); g.classList.toggle('ent', ent);
-      if (ent) g.querySelector('text').textContent = '◆ ' + name;
-      g.querySelector('title').textContent = name + (ent ? ' (Odoo enterprise module)' : ' (standard module)');
-      return;
-    }
-    g.classList.add(a.status);
-    const shape = g.querySelector('ellipse'), text = g.querySelector('text');
-    painted.push([shape, a]);  // filled by its coverage, or its mutation score: red -> green (see paint)
-    if (a.status === 'not_installable') text.textContent = '✖ ' + text.textContent;
-    if (a.status === 'failing') {  // a flag on the addon, its color still shows the coverage
-      const flag = document.createElementNS(SVG, 'g'), dot = document.createElementNS(SVG, 'circle'), mark = document.createElementNS(SVG, 'text');
-      const x = +shape.getAttribute('cx') + shape.getAttribute('rx') * 0.72, y = +shape.getAttribute('cy') - shape.getAttribute('ry') * 0.72;
-      flag.setAttribute('class', 'flag');
-      dot.setAttribute('cx', x); dot.setAttribute('cy', y); dot.setAttribute('r', 8);
-      mark.setAttribute('x', x); mark.setAttribute('y', y + 4); mark.setAttribute('text-anchor', 'middle'); mark.textContent = '!';
-      flag.append(dot, mark); g.append(flag);
-    }
-    g.querySelector('title').textContent = name + ' - ' + a.tip;
-  });
-  box.querySelectorAll('g.edge').forEach(g => {
-    const [from, to] = g.querySelector('title').textContent.split('->');
-    edges.push({g, from, to});
-    g.classList.toggle('ent', D.enterprise.includes(to));
-    g.classList.toggle('dup', DUPLICATES.has(from + '->' + to));
-  });
-  const focus = names => {
-    svg.classList.toggle('focus', names.size > 0);
-    Object.entries(nodes).forEach(([n, g]) => g.classList.toggle('on', names.has(n)));
-    edges.forEach(e => e.g.classList.toggle('on', names.has(e.from) && names.has(e.to)));
-  };
-  let current = null;
-  box.addEventListener('click', e => {
-    const g = e.target.closest('g.node');
-    const name = g && Object.keys(nodes).find(n => nodes[n] === g);
-    if (!name || name === current) { current = null; return focus(new Set()); }
-    current = name;  // the addon, what it depends on and what depends on it
-    focus(new Set([name, ...edges.filter(x => x.from === name).map(x => x.to), ...edges.filter(x => x.to === name).map(x => x.from)]));
-  });
-  box.find = text => focus(new Set(text ? Object.keys(nodes).filter(n => n.includes(text)) : []));
-  const natural = parseFloat(svg.getAttribute('width')) || 800;
-  svg.removeAttribute('height');
-  box.zoom = factor => {  // 0: natural size, shrunk to fit the page if needed
-    box.scale = factor ? (box.scale || 1) * factor : 1;
-    svg.style.width = natural * box.scale + 'pt';
-    svg.style.maxWidth = factor ? 'none' : '100%';
-  };
-  box.zoom(0);
-});
-const paint = by => painted.forEach(([shape, a]) => shape.style.fill = a[by] || '');  // none: not measured
-paint('color');
-// ----- security review, mutation testing: the lines to copy into reviewed.toml
-document.querySelectorAll('button.copy').forEach(btn => btn.addEventListener('click', () => {
-  const text = btn.dataset.copy, label = btn.textContent;
-  const done = () => { btn.textContent = 'Copied: paste it into reviewed.toml, then say why in reason'; setTimeout(() => btn.textContent = label, 2500); };
-  const byHand = () => {  // file:// pages may not have the clipboard API
-    const area = document.createElement('textarea');
-    area.value = text; document.body.append(area); area.select();
-    try { document.execCommand('copy'); done(); } catch (e) { window.prompt('Copy these lines:', text); }
-    area.remove();
-  };
-  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, byHand); else byHand();
-}));
-// ----- the sections that fold: a link to one (#security) opens it
-const openPart = id => { const d = id && document.getElementById(id); if (d && d.tagName === 'DETAILS') d.open = true; };
-document.addEventListener('click', e => { const a = e.target.closest('a[href^="#"]'); if (a) openPart(a.getAttribute('href').slice(1)); });
-window.addEventListener('hashchange', () => openPart(location.hash.slice(1))); openPart(location.hash.slice(1));
-// a chart zoomed on its values (at first) or from 0
-document.querySelectorAll('details.trend button.axis').forEach(btn => btn.addEventListener('click', () => {
-  const section = btn.closest('details.trend'), from0 = section.classList.toggle('from0');
-  btn.textContent = from0 ? 'Zoom on the values' : 'Axis from 0';
-}));
-const graphs = () => [...document.querySelectorAll('.depgraph')];
-const std = document.getElementById('std'), dup = document.getElementById('dup');
-if (std) {
-  const show = () => {  // one picture per choice: standard modules or not, duplicate links or not
-    const id = 'graph-' + (std.checked ? 'all' : 'custom') + (dup.checked ? '-dup' : '');
-    graphs().forEach(b => b.style.display = b.id === id ? '' : 'none');
-    const count = D.duplicates.filter(link => std.checked || link.split('->')[1] in D.addons).length;
-    document.getElementById('dupcount').textContent = ` (${count})`;
-  };
-  std.addEventListener('change', show); dup.addEventListener('change', show); show();
-  const colorby = document.getElementById('colorby');
-  if (colorby) colorby.addEventListener('change', () => {
-    const chosen = colorby.selectedOptions[0];
-    paint(colorby.value);
-    document.getElementById('colorname').textContent = chosen.dataset.name;
-    document.getElementById('colornone').textContent = chosen.dataset.none;
-  });
-  document.getElementById('gsearch').addEventListener('input', e => graphs().forEach(b => b.find(e.target.value.trim().toLowerCase())));
-  document.querySelectorAll('[data-zoom]').forEach(btn => btn.addEventListener('click', () => graphs().forEach(b => b.zoom(parseFloat(btn.dataset.zoom)))));
-  // the graph as shown (standard modules or not, current selection) as a PNG image, twice its size to stay sharp
-  document.getElementById('download').addEventListener('click', () => {
-    const svg = graphs().find(b => b.style.display !== 'none').querySelector('svg'), copy = svg.cloneNode(true);
-    const {width, height} = svg.viewBox.baseVal, style = document.createElementNS(SVG, 'style');
-    style.textContent = document.getElementById('graph-css').textContent;
-    copy.removeAttribute('style'); copy.setAttribute('width', width); copy.setAttribute('height', height); copy.prepend(style);
-    const image = new Image();
-    image.onload = () => {
-      const canvas = document.createElement('canvas'), link = document.createElement('a');
-      canvas.width = width * 2; canvas.height = height * 2;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#fcfcfb'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      link.download = 'dependency_graph.png'; link.href = canvas.toDataURL('image/png'); link.click();
-    };
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
-  });
-}
-"""
+JS = static("report.js")
 
 
 def _status_html(name: str) -> str:
@@ -836,190 +590,11 @@ def _how_mutants() -> str:
 
 # ---------- jsa structure -d: the database (the user's request 2026-12-08; mock-up agreed the same day) ----------
 
-DB_CSS = """
-.why2{color:var(--ink2);font-size:13px;margin:2px 0 6px 22px}
-table.items{margin:0 0 8px 22px;width:calc(100% - 22px)}table.items td{vertical-align:top}
-table.items pre{margin:4px 0 0;font-size:12px;white-space:pre-wrap;background:var(--hover);padding:6px;border-radius:6px;max-height:16em;overflow:auto}
-.dbkind.code .rname{color:var(--critical)}.src{color:var(--muted);font-size:12px}
-.explorer .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
-.explorer .bar label{font-size:13px;color:var(--ink2)}.explorer .bar input[type=search]{min-width:220px}
-.explorer .bar input::-webkit-calendar-picker-indicator{display:none!important}
-.gfind{margin:0 0 12px;padding-left:20px}.gfind li{margin:3px 0}.gfind .k{font-weight:600;margin-right:6px}
-.k.risk,.k.noeffect{color:var(--critical)}.k.dup{color:#8a6d00}.k.unused{color:var(--muted)}.k.db{color:#b35c00}
-.split{display:grid;grid-template-columns:minmax(0,3fr) minmax(320px,2fr);gap:14px;align-items:start}
-.split.alone{grid-template-columns:1fr}@media (max-width:900px){.split{grid-template-columns:1fr}}
-.gbox{background:#fcfcfb;border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:72vh;padding:6px}
-.gbox svg{display:block;width:100%;height:auto}
-.gg .node path,.gg .node polygon{fill:#f0efec;stroke:#c3c2b7;cursor:pointer}.gg .node text{fill:#33322f;cursor:pointer}
-.gg .node.code path,.gg .node.code polygon{fill:#dbe8fb;stroke:#2f6fce}
-.gg .node.db path,.gg .node.db polygon{fill:#fde4cc;stroke:#c2610c;stroke-dasharray:4 2}
-.gg .edge path{stroke:#898781}.gg .edge polygon{fill:#898781;stroke:#898781}
-.gg .edge.dup path{stroke-dasharray:3 3;stroke:#c9a400}.gg .edge.risk path{stroke:#b3261e;stroke-width:2}
-.gg .edge.risk polygon{fill:#b3261e;stroke:#b3261e}
-.gg.focus .node:not(.on):not(.near),.gg.focus .edge:not(.on){opacity:.15}
-.gg .node.on path,.gg .node.on polygon{stroke-width:3}.gg .node.near{opacity:.55}
-.panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px 14px;font-size:14px}
-.panel h3{margin:0 0 4px;font-size:16px}
-.panel h4{margin:12px 0 4px;font-size:13px;color:var(--ink2);text-transform:uppercase;letter-spacing:.03em}
-.panel table{width:100%;font-size:13px}.panel td,.panel th{padding:4px 6px}
-.panel .crud{font-family:ui-monospace,Consolas,monospace;white-space:nowrap}.panel td.gname{white-space:nowrap}
-.panel td.src{overflow-wrap:anywhere}.panel .yes{color:var(--good);font-weight:600}.panel .no{color:var(--muted)}
-.panel .chain{font-size:12px;color:var(--ink2)}
-.panel button.link,.cands button.link{border:0;background:none;padding:0;color:var(--accent);cursor:pointer;font:inherit;text-decoration:underline}
-.cands button.link{margin-right:10px}
-.pill{display:inline-block;border-radius:9px;padding:0 7px;font-size:11px;margin-left:4px;color:#33322f}
-.pill.std{background:#f0efec}.pill.code{background:#dbe8fb}.pill.db{background:#fde4cc}
-.rwcd button{font-family:ui-monospace,Consolas,monospace;padding:1px 7px;margin-right:3px}
-.rwcd button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
-.legend2{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink2);margin:8px 0 0}
-.legend2 i{display:inline-block;width:14px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1px solid}
-"""
+DB_CSS = static("database.css")
 
 # the explorer of the groups: a model, a user, a group clicked (again: let go); wrapped in a function, the report's
 # own script already has its names (D...)
-DB_JS = r"""
-(() => {
-const D = JSON.parse(document.getElementById('gdata').textContent);
-const G = D.groups, U = D.users, NAME = k => G[k][0], ORIGIN = k => G[k][1];
-const svg = document.querySelector('#dbgroups .gbox svg'), panel = document.getElementById('gpanel');
-const nodes = {}, edges = [];
-let whole = '', frame = null;
-if (svg) {
-  svg.classList.add('gg'); svg.removeAttribute('height');
-  whole = svg.getAttribute('viewBox'); frame = svg.querySelector('g.graph').transform.baseVal.consolidate().matrix;
-  svg.querySelectorAll('g.node').forEach(n => { nodes[n.querySelector('title').textContent] = n; });
-  svg.querySelectorAll('g.edge').forEach(e => { const [a, b] = e.querySelector('title').textContent.split('->'); edges.push({e, a, b}); });
-}
-const cache = {};
-const closure = k => { if (cache[k]) return cache[k]; const seen = new Set([k]), todo = [k];
-  while (todo.length) for (const i of (G[todo.pop()] || [0, 0, []])[2]) if (!seen.has(i)) { seen.add(i); todo.push(i); }
-  return cache[k] = seen; };
-const impliedBy = k => Object.keys(G).filter(o => G[o][2].includes(k));
-const userGroups = u => { const all = new Set(); U[u][1].forEach(g => closure(g).forEach(x => all.add(x))); return all; };
-const usersOf = k => Object.keys(U).filter(u => userGroups(u).has(k));
-const givenTo = k => Object.keys(U).filter(u => U[u][1].includes(k));
-const rowsFor = groups => D.access.filter(a => a[1] === null || groups.has(a[1]));
-const perms = rows => 'rwcd'.split('').map(p => rows.some(r => r[2].includes(p)) ? p.toUpperCase() : '·').join('');
-const pathTo = (u, target) => {  // the chain of groups from one the user was given to the target
-  for (const start of U[u][1]) { const prev = {[start]: null}, todo = [start];
-    while (todo.length) { const k = todo.shift(); if (k === target) { const c = []; for (let x = k; x; x = prev[x]) c.unshift(x); return c; }
-      for (const i of G[k][2]) if (!(i in prev)) { prev[i] = k; todo.push(i); } } }
-  return null; };
-const norm = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-const esc = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-const LABEL = {std: 'standard', code: 'your addons', db: 'database only'};
-const pill = o => `<span class="pill ${o}">${LABEL[o]}</span>`;
-const glink = k => `<button class="link" data-g="${esc(k)}">${esc(NAME(k))}</button>`;
-const state = {model: '', user: '', group: '', want: new Set(), cands: null};
-const fModel = document.getElementById('gmodel'), fUser = document.getElementById('guser'), fZoom = document.getElementById('gzoom');
-
-function zoom(keys) {  // centred on the groups concerned, never bigger than the natural size
-  if (!svg) return;
-  if (!fZoom.checked || !keys.size) return svg.setAttribute('viewBox', whole);
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  keys.forEach(k => { if (!nodes[k]) return; const b = nodes[k].getBBox();
-    [[b.x, b.y], [b.x + b.width, b.y + b.height]].forEach(([x, y]) => {
-      const X = frame.a * x + frame.c * y + frame.e, Y = frame.b * x + frame.d * y + frame.f;
-      x0 = Math.min(x0, X); y0 = Math.min(y0, Y); x1 = Math.max(x1, X); y1 = Math.max(y1, Y); }); });
-  if (x0 === Infinity) return svg.setAttribute('viewBox', whole);
-  const [, , W0, H0] = whole.split(/[ ,]+/).map(Number), minW = Math.min(W0, svg.parentNode.clientWidth || W0), pad = 30;
-  const w = Math.max(x1 - x0 + 2 * pad, minW), h = Math.max(y1 - y0 + 2 * pad, Math.min(H0, minW * 0.4));
-  svg.setAttribute('viewBox', `${(x0 + x1 - w) / 2} ${(y0 + y1 - h) / 2} ${w} ${h}`);
-}
-function highlight(on, near = new Set()) {
-  if (!svg) return;
-  svg.classList.toggle('focus', on.size + near.size > 0);
-  Object.entries(nodes).forEach(([k, n]) => { n.classList.toggle('on', on.has(k)); n.classList.toggle('near', near.has(k) && !on.has(k)); });
-  edges.forEach(x => x.e.classList.toggle('on', (on.has(x.a) || near.has(x.a)) && (on.has(x.b) || near.has(x.b))));
-  zoom(new Set([...on, ...near]));
-}
-const rulesHtml = rules => rules.length ? rules.map(r => `<div><code>${esc(r[2])}</code> <span class="src">${r[1].length ? r[1].map(NAME).map(esc).join(', ') : 'every user'} · ${esc(r[3])}</span></div>`).join('') : '<span class="no">none</span>';
-const which = (m, groups) => {  // Odoo: the rules for every user all apply (AND); one of the user's group rules is enough (OR)
-  const glob = D.rules.filter(r => r[0] === m && !r[1].length), mine = D.rules.filter(r => r[0] === m && r[1].some(g => groups.has(g)));
-  return `<h4>Which records of ${esc(m)} (record rules)</h4>${glob.length ? `<div>All of: ${glob.map(r => `<code>${esc(r[2])}</code>`).join(' and ')}</div>` : ''}
-    ${mine.length ? `<div>${glob.length ? 'and one' : 'One'} of: ${mine.map(r => `<code>${esc(r[2])}</code> <span class="src">(${r[1].filter(g => groups.has(g)).map(NAME).map(esc).join(', ')})</span>`).join(' <b>or</b> ')}</div>` : ''}
-    ${!glob.length && !mine.length ? '<span class="no">no rule: every record</span>' : ''}`; };
-
-function showGroup(k) {
-  const all = rowsFor(closure(k)), direct = givenTo(k), through = usersOf(k).filter(u => !direct.includes(u));
-  const models = state.model ? [state.model] : [...new Set(all.map(a => a[0]))].sort();
-  const rights = models.map(m => { const rows = all.filter(a => a[0] === m), mine = rows.filter(a => a[1] === k), crud = perms(rows);
-    if ([...state.want].some(p => !crud.includes(p))) return '';
-    const via = [...new Set(rows.filter(a => a[1] !== k).map(a => a[1] === null ? 'every user' : NAME(a[1])))];
-    return `<tr><td>${esc(m)}</td><td class="crud">${crud}</td><td class="src">${mine.length ? 'its own' : ''}${mine.length && via.length ? ', ' : ''}${via.length ? 'via ' + via.map(esc).join(', ') : ''}</td></tr>`; }).join('');
-  const filter = state.model ? '' : `<div class="rwcd" style="margin:0 0 4px">Only the models it can: ${'RWCD'.split('').map(p => `<button type="button" data-p="${p}" class="${state.want.has(p) ? 'on' : ''}" title="${{R: 'read', W: 'write', C: 'create', D: 'delete'}[p]}">${p}</button>`).join('')}</div>`;
-  const where = k.startsWith('db:') ? 'no XML id: made by hand' : esc(k) + (ORIGIN(k) === 'db' ? ' (made in the database)' : '');
-  panel.innerHTML = `<h3>${esc(NAME(k))} ${pill(ORIGIN(k))}</h3><div class="src">${where}</div>
-    <h4>Implies</h4>${G[k][2].map(glink).join(', ') || '<span class="no">nothing</span>'}
-    <h4>Implied by</h4>${impliedBy(k).map(glink).join(', ') || '<span class="no">no group</span>'}
-    <h4>Users (${direct.length} given it, ${through.length} through another group)</h4>${direct.map(u => esc(U[u][0])).join(', ') || '<span class="no">none given it directly</span>'}
-    ${through.length ? `<div class="src">through another group: ${through.map(u => esc(U[u][0])).join(', ')}</div>` : ''}
-    <h4>Menus</h4>${D.menus[k] ? D.menus[k] + ' menu(s) only for it' : '<span class="no">none only for it</span>'}
-    <h4>Access rights${state.model ? ' on ' + esc(state.model) : ''} (with what it implies)</h4>${filter}
-    ${rights ? `<table><tr><th>Model</th><th>RWCD</th><th>From</th></tr>${rights}</table>` : '<span class="no">none</span>'}
-    ${state.model ? which(state.model, closure(k)) : `<h4>Record rules</h4>${rulesHtml(D.rules.filter(r => r[1].some(g => closure(k).has(g))))}`}`;
-  highlight(new Set([k]), new Set([...G[k][2], ...impliedBy(k)]));
-}
-
-function showModel(m) {
-  const rows = D.access.filter(a => a[0] === m), sources = [...new Set(rows.map(a => a[1]).filter(k => k))];
-  const inheriting = Object.keys(G).filter(k => !sources.includes(k) && rows.some(a => a[1] !== null && closure(k).has(a[1])));
-  const line = k => `<tr><td class="gname">${glink(k)} ${pill(ORIGIN(k))}</td><td class="crud">${perms(rowsFor(closure(k)).filter(a => a[0] === m))}</td><td>${givenTo(k).length}</td></tr>`;
-  const table = keys => keys.length ? `<table><tr><th>Group</th><th>RWCD</th><th title="Users given this group directly">Users</th></tr>${keys.map(line).join('')}</table>` : '<span class="no">none</span>';
-  const everyone = rows.filter(a => a[1] === null);
-  panel.innerHTML = `<h3>${esc(m)}</h3>
-    ${everyone.length ? `<div>Every user: <span class="crud">${perms(everyone)}</span></div>` : ''}
-    <h4>Groups with an access right of their own (${sources.length})</h4>${table(sources)}
-    <h4>Groups that get it through the groups they imply (${inheriting.length})</h4>${table(inheriting)}`;
-  highlight(new Set(sources), new Set(inheriting));
-}
-
-function showUser(u) {
-  const all = userGroups(u), given = U[u][1];
-  let html = `<h3>${esc(U[u][0])}</h3><h4>Groups given</h4>${given.map(k => glink(k) + pill(ORIGIN(k))).join('<br>') || '<span class="no">none</span>'}
-    <h4>And through them (${all.size - given.length})</h4>${[...all].filter(k => !given.includes(k)).map(glink).join(', ')}`;
-  if (state.model) {  // why can (not) this user read, write... this model
-    const m = state.model, rows = rowsFor(all).filter(a => a[0] === m);
-    html += `<h4>On ${esc(m)}</h4><table>` + ['read', 'write', 'create', 'delete'].map(p => {
-      const ok = rows.filter(a => a[2].includes(p[0]));
-      const why = ok.map(a => a[1] === null ? `every user (${esc(a[3])})` : (pathTo(u, a[1]) || []).map(NAME).map(esc).join(' → ') + ` <span class="src">(${esc(a[3])})</span>`);
-      return `<tr><td>${p}</td><td class="${ok.length ? 'yes' : 'no'}">${ok.length ? 'yes' : 'no'}</td><td class="chain">${why.join('<br>')}</td></tr>`; }).join('') + '</table>' + which(m, all);
-  }
-  panel.innerHTML = html;
-  highlight(new Set(given), all);
-}
-
-function find(text, items, label) {  // exact, else the only one containing the text (case and accents aside)
-  const t = norm(text); if (!t) return {key: '', cands: null};
-  const exact = items.find(([k, n]) => norm(n) === t); if (exact) return {key: exact[0], cands: null};
-  const found = items.filter(([k, n]) => norm(n).includes(t));
-  return found.length === 1 ? {key: found[0][0], cands: null} : {key: '', cands: {label, found: found.slice(0, 50), more: Math.max(0, found.length - 50)}};
-}
-function refresh() {  // a search matching several names first: the list to pick from
-  if (state.cands) { const {label, found, more} = state.cands;
-    panel.innerHTML = found.length ? `<p>${found.length + more} ${label}s match${more ? ' (the first 50)' : ''}:</p><div class="cands">${found.map(([k, n]) => `<button class="link" data-${label[0]}="${esc(k)}">${esc(n)}</button>`).join('')}</div>` : `<p class="no">No ${label} matches.</p>`;
-    highlight(new Set()); }
-  else if (state.user) showUser(state.user);
-  else if (state.group) showGroup(state.group);
-  else if (state.model) showModel(state.model);
-  else { panel.innerHTML = '<p class="no">Type a model or a user above, or click a group.</p>'; highlight(new Set()); }
-}
-const onModel = () => { const r = find(fModel.value, D.models.map(m => [m, m]), 'model'); state.model = r.key; state.cands = r.cands; refresh(); };
-const onUser = () => { const r = find(fUser.value, Object.entries(U).map(([k, v]) => [k, v[0]]), 'user'); state.user = r.key; state.cands = r.cands; refresh(); };
-fModel.addEventListener('input', onModel); fUser.addEventListener('input', onUser); fZoom.addEventListener('change', refresh);
-document.getElementById('gclear').addEventListener('click', () => { fModel.value = fUser.value = ''; Object.assign(state, {model: '', user: '', group: '', cands: null}); state.want.clear(); refresh(); });
-document.getElementById('dbgroups').addEventListener('click', e => {
-  const p = e.target.closest('.rwcd button'); if (p) { state.want.has(p.dataset.p) ? state.want.delete(p.dataset.p) : state.want.add(p.dataset.p); return refresh(); }
-  const m = e.target.closest('button.link[data-m]'); if (m) { fModel.value = m.dataset.m; return onModel(); }
-  const u = e.target.closest('button.link[data-u]'); if (u) { fUser.value = U[u.dataset.u][0]; return onUser(); }
-  const n = e.target.closest('.gbox g.node'), b = e.target.closest('button.link[data-g]');
-  const k = n ? n.querySelector('title').textContent : b ? b.dataset.g : null;
-  if (k) { state.group = state.group === k && n ? '' : k; state.user = ''; fUser.value = ''; state.cands = null; return refresh(); }
-  if (e.target.closest('.gbox') && state.group) { state.group = ''; refresh(); }  // a click beside the groups lets it go
-});
-refresh();
-})();
-"""
+DB_JS = static("database.js")
 
 
 def _db_when(scan: dict) -> str:

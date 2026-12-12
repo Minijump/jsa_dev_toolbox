@@ -268,6 +268,23 @@ def test_installed_matches_repo(tmp_path):
     assert self_update.code_differences(installed, repo) == [
         "1 file(s) not in the folder anymore (old_module.py)", "1 file(s) missing (db/new_module.py)",
         "1 file(s) different (db/restore.py)"]
+    # the data files of the packages count too (a non-editable install copies them): the styles of the report...
+    (installed / "old_module.py").unlink()
+    (repo / "db" / "new_module.py").unlink()
+    (repo / "db" / "restore.py").write_text("v1")
+    for d in (installed, repo):
+        (d / "db" / "static").mkdir()
+        (d / "db" / "static" / "report.css").write_text("a{}")
+        (d / "db" / "steps.toml").write_text("x = 1")
+    assert self_update.installed_matches_repo(installed, repo)
+    (repo / "db" / "static" / "report.css").write_text("a{color:red}")
+    (repo / "db" / "steps.toml").write_text("x = 2")
+    assert self_update.code_differences(installed, repo) == ["2 file(s) different (db/static/report.css, db/steps.toml)"]
+    (repo / "scripts" / "old").mkdir()
+    (repo / "scripts" / "old" / "notes.css").write_text("not in a folder of a package: not copied, not compared")
+    (repo / "db" / "static" / "report.css").write_text("a{}")
+    (repo / "db" / "steps.toml").write_text("x = 1")
+    assert self_update.installed_matches_repo(installed, repo)
 
 
 @pytest.mark.skipif(OLD_TYPER, reason="needs the typer version asked by pyproject.toml")
