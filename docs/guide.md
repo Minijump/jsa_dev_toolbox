@@ -146,7 +146,7 @@ $ jsa restore mydb
 **Snapshots.** `jsa snapshot <db>` saves `<db>` and its filestore as `<db>__snapshot` (a PostgreSQL template copy:
 seconds). `jsa reset <db>` puts it back, e.g. to replay a migration script, then lists the addons to update.
 `jsa clone <db> <new>` copies a database and its filestore, and saves the copy as its snapshot. One snapshot per
-database; it shows in `jsa list`; `jsa remove <db>` deletes the database, its filestore and its snapshot,
+database; it shows in `jsa list`; `jsa remove <db>` deletes the database, its filestore, its snapshot and its scan (`jsa structure -d`),
 `jsa remove <db>__snapshot` the snapshot only. Stop Odoo on a database before copying it: PostgreSQL refuses to copy
 a database in use.
 
@@ -365,14 +365,16 @@ restored copy of production for example: read only, SQL, no Odoo run, a few seco
 - Odoo enterprise: the enterprise modules installed, and the modules that need them (what `jsa enterprise` says).
 - Groups and access: what looks wrong (a group of your addons or made in the database implying an administrator group;
   a duplicate link; a record rule that never restricts, because Odoo needs only one of a user's group rules to match
-  and another one lets every record through; a group nobody has, without access right, rule nor menu; the groups made
+  and another one lets every record through; a group nobody has (no active user, portal users included): with what
+  still uses it (access rights, rules, menus, views, actions, other groups, the code of your addons: removing it
+  would break that), or unused when nothing was found; the groups made
   in the database), then an explorer: the graph of your groups and those made in the database, with the standard
   groups linked to them (A → B: A implies B); type a model to see the groups with an access right of their own and
   those that get it through the groups they imply; type part of a user's name to see their groups and, with a model,
   why they can or cannot read, write, create, delete it, and which records (the rules: all of those for every user,
   and one of those of their groups); click a group for what it implies, its users, menus, access rights (filter on
   R/W/C/D) and rules, click it again to let it go. Only the active internal users; the report then holds their names:
-  mind it when you share it.
+  mind it when you share it. `jsa remove <database>` deletes its scan too.
 
 **Mutation testing: what the tests run without checking it.** Coverage says which code the tests run, not whether they
 check what it does. `jsa mutation <addon>...` (the profile chosen like `jsa structure -c`, or `-p <profile>`) changes the code of an addon one small change at a time (a

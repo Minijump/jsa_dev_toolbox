@@ -105,7 +105,7 @@ def test_enterprise_dependencies(tmp_path):
     never_checked = {"a": {"depends": ["web_studio"]}}
     assert report.compute_diff(never_checked, new)["enterprise_added"] == []  # first check: not a change
     html = report_html.render(new, report.summarize(new), None, None, None, [], [], {}, {"generated_at": "2026-01-01T10:00:00"})
-    for expected in ('<h2>Dependencies on Odoo enterprise</h2><span class="psum">1 modules, 2 addons</span>', "through a",
+    for expected in ('<h2>Dependencies on Odoo enterprise</h2><span class="psum">1 module, 2 addons</span>', "through a",
                      "Needs Odoo enterprise"):
         assert expected in html
 
@@ -123,7 +123,7 @@ def test_problem_with_all_the_addons_is_failing():
                      "with all the addons (whole): <code>T.with_a</code>", "Failing only with all the addons (whole)",
                      "<b>✔</b>2 passed</span><span class=\"whole bad\"", ">whole: 1 failed</span>", ">whole: not installable</span>",
                      "80%</span><span class=\"whole\" title=\"With all the addons installed and tested together\">whole 90%</span>",
-                     "40 tests in 1 standard modules", "TestSale.test_a", "(standard module, with your addons)"):
+                     "40 tests in 1 standard module,", "TestSale.test_a", "(standard module, with your addons)"):
         assert expected in page
 
 
@@ -152,7 +152,7 @@ def test_compute_diff_compares_only_measures_taken_the_same_way():
     assert '<span class="tag">new</span><strong>c</strong>: could not be installed' in page  # not installable anymore
     # a: measured by another version of jsa, not compared: failing, but not said new; no coverage down
     assert "Coverage down" not in page and "<code>T.y</code>" in page and '<span class="tag">new</span><code>T.y</code>' not in page
-    assert "1 test(s) fixed (b)" in page and "since the report of 2026-10-25 10:00" in page
+    assert "1 test fixed (b)" in page and "since the report of 2026-10-25 10:00" in page
 
 
 def test_dot_with_and_without_standard_modules():
@@ -516,10 +516,10 @@ def test_needs_attention_says_what_got_worse_first(tmp_path):
     assert '<span class="tag">new</span><code>T.new</code>' in items and "<code>T.old</code>" in items
     assert '<strong>a</strong>: 80% → 78% (<span class="neg">-2 pts</span>)' in items  # coverage down, per addon
     assert '<span class="tag">new</span>cannot be installed with all the addons (conflicts with b)' in items
-    assert '<a href="#security">2 new security finding(s) to review</a>: eval() or exec() (2)' in items
-    assert '<a href="#mutation">1 new change(s) no test notices</a>: a (1)' in items
+    assert '<a href="#security">2 new security findings to review</a>: eval() or exec() (2)' in items
+    assert '<a href="#mutation">1 new change no test notices</a>: a (1)' in items
     assert "<strong>c</strong>: a new addon without tests" in items
-    assert "coverage up: b +4 pts" in page and "1 security finding(s) gone" in page  # what got better, one line
+    assert "coverage up: b +4 pts" in page and "1 security finding gone" in page  # what got better, one line
     assert '<details class="part" id="attention" open><summary><h2>Needs attention</h2><span class="psum">' \
            '<span class="neg">6 new</span> · 1 still to fix (since the report of 2026-11-25 10:00)</span>' in page
     calm = report_html._attention({"a": entry(80)}, {}, None, None, None)

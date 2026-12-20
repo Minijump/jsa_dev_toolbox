@@ -16,6 +16,7 @@ from html import escape as E
 from pathlib import Path
 from typing import Optional
 
+from ..core.ui import plural
 from . import database, mutants, report, security
 from .coverage import NO_REPORT, NOT_INSTALLABLE
 
@@ -216,14 +217,14 @@ def _attention(state: dict, summary: dict, old_summary: Optional[dict], diff: Op
                                 f'(<span class="neg">{change:+d} pts</span>)'))
     fresh_findings, gone_findings = findings
     if fresh_findings:
-        items.append((True, f'<span class="st serious"><b>⚠</b>Security review</span> {new}<a href="#security">{sum(fresh_findings.values())} new security finding(s) to '
+        items.append((True, f'<span class="st serious"><b>⚠</b>Security review</span> {new}<a href="#security">{plural(sum(fresh_findings.values()), "new security finding")} to '
                             'review</a>: ' + ", ".join(f"{E(title)} ({n})" for title, n in fresh_findings.items())))
     if survivors:
-        items.append((True, f'<span class="st serious"><b>⚠</b>Mutation testing</span> {new}<a href="#mutation">{sum(survivors.values())} new change(s) no test notices</a>: '
+        items.append((True, f'<span class="st serious"><b>⚠</b>Mutation testing</span> {new}<a href="#mutation">{plural(sum(survivors.values()), "new change")} no test notices</a>: '
                             + ", ".join(f"{E(addon)} ({n})" for addon, n in sorted(survivors.items()))))
     if scan and (made := [i for i in scan['items'] if i.get('new')]):
-        items.append((True, f'<span class="st serious"><b>⚠</b>Database</span> {new}<a href="#dbonly">{len(made)} new '
-                            f'thing(s) not in the code</a> in {E(scan["db"])} since its previous scan: '
+        items.append((True, f'<span class="st serious"><b>⚠</b>Database</span> {new}<a href="#dbonly">{plural(len(made), "new thing")} '
+                            f'not in the code</a> in {E(scan["db"])} since its previous scan: '
                             + ", ".join(f"{E(i['kind'])} {E(i['name'])}" for i in made[:5]) + ("…" if len(made) > 5 else "")))
     for name, modules in diff.get('enterprise_added', []):
         items.append((True, f'<span class="st ent"><b>◆</b></span>{new}<strong>{E(name)}</strong> now depends on Odoo '
@@ -237,13 +238,13 @@ def _attention(state: dict, summary: dict, old_summary: Optional[dict], diff: Op
                                  f'addons): {names(result["failed"])}'))
     better = []
     if diff.get('fixed'):
-        better.append(f"{sum(len(t) for _, t in diff['fixed'])} test(s) fixed ({E(', '.join(n for n, _ in diff['fixed']))})")
+        better.append(f"{plural(sum(len(t) for _, t in diff['fixed']), 'test')} fixed ({E(', '.join(n for n, _ in diff['fixed']))})")
     if diff.get('cant_to_could'):
         better.append("installable again: " + E(", ".join(diff['cant_to_could'])))
     if up := [(n, c) for n, _, c, *_ in diff.get('metrics_changed', []) if c and c > 0]:
         better.append("coverage up: " + ", ".join(f"{E(n)} +{c} pts" for n, c in up))
     if gone_findings:
-        better.append(f"{gone_findings} security finding(s) gone")
+        better.append(f"{plural(gone_findings, 'security finding')} gone")
     items.sort(key=lambda item: not item[0])  # what is new first
     fresh = sum(1 for is_new, _ in items if is_new)
     when = f"since the report of {E(since[:16].replace('T', ' '))}" if since and diff else ""
@@ -265,7 +266,7 @@ def _standard(standard: Optional[dict]) -> str:
     tests, failed = sum(r['tests'] for r in modules.values()), sum(len(r['failed']) for r in modules.values())
     when = E(standard.get('date', '')[:16].replace('T', ' '))
     failing = {module: r['failed'] for module, r in sorted(modules.items()) if r['failed']}
-    summary = (f"{tests:,} tests in {len(modules)} standard modules, "
+    summary = (f"{tests:,} {'test' if tests == 1 else 'tests'} in {plural(len(modules), 'standard module')}, "
                + (f'<span class="neg">{failed} failed</span>' if failed else "all passed") + f" ({when})")
     body = ('<p class="meta" style="margin:0 0 8px">Run with your addons installed, like odoo.sh '
             '(<code>jsa structure -c --standard-tests</code>).</p>'
@@ -290,7 +291,7 @@ def _enterprise(enterprise: dict[str, dict[str, list[str]]], added: Optional[dic
         f'<td>{", ".join(tag(addon, module) + E(addon) for addon in sorted(direct[module]))}</td>'
         f'<td>{E(", ".join(sorted(indirect.get(module, [])))) or "–"}</td></tr>' for module in sorted(direct))
     count = sum(len(modules) for modules in added.values())
-    summary = f"{len(direct)} modules, {len(enterprise)} addons" + (f' (<span class="neg">+{count} new</span>)' if count else "")
+    summary = f"{plural(len(direct), 'module')}, {plural(len(enterprise), 'addon')}" + (f' (<span class="neg">+{count} new</span>)' if count else "")
     return _part('enterprise', 'Dependencies on Odoo enterprise', summary,
                  '<p class="meta" style="margin:0 0 8px">⚠ These addons would not work on the community edition of Odoo.</p>'
                  '<table class="plain"><thead><tr><th>Enterprise module</th><th>Custom addons depending on it</th>'
@@ -431,8 +432,9 @@ def _security(state: dict, reviewed: dict, before: Optional[dict], off=()) -> st
             'is fine, copy its lines into <code>reviewed.toml</code> (next to <code>config.toml</code>) and say why in '
             '<code>reason</code>: it leaves the list and the chart.</p>' + "".join(folds))
     if stale:
-        body += (f'<p class="meta">{len(stale)} line(s) of <code>reviewed.toml</code> match no finding anymore (the code '
-                 f'changed or was removed), they can go: {", ".join(f"<code>{E(i)}</code>" for i in stale)}</p>')
+        one = len(stale) == 1
+        body += (f'<p class="meta">{plural(len(stale), "line")} of <code>reviewed.toml</code> {"matches" if one else "match"} '
+                 f'no finding anymore (the code changed or was removed), {"it" if one else "they"} can go: {", ".join(f"<code>{E(i)}</code>" for i in stale)}</p>')
     if off:
         body += ('<p class="meta">Switched off in config.toml (<code>[security] skip</code>): '
                  + ", ".join(f"<code>{E(key)}</code>" for key in off) + '</p>')
@@ -504,7 +506,7 @@ def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) ->
         when = E(str(result.get('date', ''))[:16].replace('T', ' '))
         notes = []
         if result.get('browser_tests'):
-            notes.append(f"{result['browser_tests']} browser test(s) (tours) not run: what only they check counts as not "
+            notes.append(f"{plural(result['browser_tests'], 'browser test')} (tours) not run: what only they check counts as not "
                          "noticed")
         if result.get('left_out'):
             notes.append("left out, failing or flaky without any change: " + ", ".join(f"<code>{E(t)}</code>"
@@ -518,9 +520,9 @@ def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) ->
             return (f'<li class="finding">{tag}<strong>{E(m["function"])}</strong> · <code>{E(m["file"])}:{m["line"]}</code>'
                     f'{again}<div>{_change_html(m)}</div>{end}</li>')
 
-        body = (f'<p class="meta" style="margin:0 0 6px">{counts["killed"]} change(s) noticed by the tests, '
+        body = (f'<p class="meta" style="margin:0 0 6px">{plural(counts["killed"], "change")} noticed by the tests, '
                 f'{counts["survived"]} not noticed, {counts["not reached"]} not reached by any test (the coverage shows '
-                f'those) · {result.get("tests", 0)} tests · measured {when}'
+                f'those) · {plural(result.get("tests", 0), "test")} · measured {when}'
                 + (f' with Odoo {result["odoo"]}' if result.get('odoo') else '')
                 + (f' in {_seconds(result["seconds"])}' if result.get('seconds') else '') + '</p>'
                 + "".join(f'<p class="meta" style="margin:0 0 6px">{note}</p>' for note in notes))
@@ -545,8 +547,8 @@ def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) ->
                      f'<span class="rkind">{score(mutation_score(result))} of the changes reached · '
                      f'{score(mutation_score_all(result))} of all</span><span class="rcount">{count}</span></summary>'
                      f'<div class="mbody">{body}</div></details>')
-    summary = ((f"{total} change(s) no test notices" if total else "every change the tests reach is noticed")
-               + (f' (<span class="neg">+{total_new} new</span>)' if total_new else "") + f" · {len(results)} addon(s)"
+    summary = ((f"{plural(total, 'change')} no test notices" if total else "every change the tests reach is noticed")
+               + (f' (<span class="neg">+{total_new} new</span>)' if total_new else "") + f" · {plural(len(results), 'addon')}"
                if results else "nothing measured on today's code") + (f" · {len(outdated)} out of date" if outdated else "")
     names = sorted(outdated)
     late = (f'<p class="meta">Out of date, not shown: {", ".join(f"<code>{E(n)}</code>" for n in names)}: their code '
@@ -558,8 +560,10 @@ def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) ->
     missed = {m['id'] for result in [*results.values(), *outdated.values()] for m in result.get('mutants', [])
               if m.get('status') == 'survived'}
     stale = sorted(reviewed.keys() - missed)
-    tail = (f'<p class="meta">{len(stale)} <code>[[mutation]]</code> line(s) of <code>reviewed.toml</code> match no change '
-            f'the tests miss anymore (the code changed or was removed, or a test notices it now), they can go: '
+    one = len(stale) == 1
+    tail = (f'<p class="meta">{len(stale)} <code>[[mutation]]</code> {"line" if one else "lines"} of <code>reviewed.toml</code> '
+            f'{"matches" if one else "match"} no change the tests miss anymore (the code changed or was removed, or a test '
+            f'notices it now), {"it" if one else "they"} can go: '
             + ", ".join(f"<code>{E(i)}</code>" for i in stale) + '</p>') if stale else ""
     return _part('mutation', 'Mutation testing: untested behaviour', summary,
                  MUTATION_SCORES + _how_mutants() + late + "".join(folds) + tail)
@@ -633,10 +637,10 @@ def _db_not_in_code(scan: dict) -> str:
     code = sum(1 for i in items if i['category'] == 'code')
     studio = sum(1 for i in items if i['category'] == 'studio')
     differ = sum(1 for i in items if i['category'] == 'changed')
-    summary = (f"{len(items) - differ} thing(s) not in the code" if len(items) > differ else "everything comes from the code") + (
+    summary = (f"{plural(len(items) - differ, 'thing')} not in the code" if len(items) > differ else "everything comes from the code") + (
         f' (<span class="neg">+{new} new</span> since its previous scan)' if new else "") + (
         f" · {code} holding Python code" if code else "") + (f" · {studio} made with Studio" if studio else "") + (
-        f" · {differ} record(s) of the modules differ from the code" if differ else "")
+        " · " + plural(differ, "record of the modules differs", "records of the modules differ") + " from the code" if differ else "")
     intro = (f'<p class="meta" style="margin:0 0 10px">Database <b>{db}</b>, scanned {_db_when(scan)}'
              + (f' (Odoo {E(str(scan["odoo"]))})' if scan.get('odoo') else '')
              + ': the records no addon defines (no XML id, or one of <code>__export__</code>, <code>__import__</code>, '
@@ -665,15 +669,27 @@ def _db_enterprise(scan: dict) -> str:
             + (f'<p><b>Applications used by people</b> ({len(ent["apps"])}): {names(ent["apps"])}</p>' if ent['apps'] else '')
             + (f'<p><b>Other enterprise modules</b> ({len(ent["others"])}): {names(ent["others"])}</p>' if ent['others'] else ''))
     return _part('dbent', f'Database {scan["db"]}: Odoo enterprise',
-                 f"{count} enterprise module(s) installed · {len(ent['needed'])} needed by modules that are not enterprise", body)
+                 f"{plural(count, 'enterprise module')} installed · {len(ent['needed'])} needed by modules that are not enterprise", body)
+
+
+# what can look wrong in the groups, in this order: {kind: (label, one, several)}
+GROUP_KINDS = {
+    "risk": ("Risk", "group implies an administrator group", "groups imply an administrator group"),
+    "noeffect": ("No effect", "record rule never restricts anything", "record rules never restrict anything"),
+    "dup": ("Duplicate", "link is a duplicate", "links are duplicates"),
+    "nobody": ("Nobody has it", "group nobody has, still used", "groups nobody has, still used: removing one would break what uses it"),
+    "unused": ("Unused", "", ""),
+    "db": ("Not in code", "", ""),
+}
 
 
 def _group_finding(found: list, groups: dict) -> str:
+    """One finding of the groups (database.findings), as a sentence."""
     n = lambda k: f"<b>{E(groups[k][0])}</b>"
     kind = found[0]
     if kind == "risk":
         can = "change every setting, users and access rights included" if found[2] == "base.group_system" else "manage users and access rights"
-        today = f"{found[3]} user(s) today" if found[3] else "nobody has it today"
+        today = plural(found[3], "user") + " today" if found[3] else "nobody has it today"
         text = f"{n(found[1])} implies {n(found[2])}: whoever is given it can {can} ({today})."
     elif kind == "dup":
         text = f"{n(found[1])} → {n(found[2])} is a duplicate link: it already comes through {n(found[3])}."
@@ -682,21 +698,45 @@ def _group_finding(found: list, groups: dict) -> str:
         also = "also has" if group == through else f"also gets {n(through)}, which has"
         text = (f"The record rule <b>{E(rule)}</b> never restricts anything on <code>{E(model)}</code>: {n(group)} {also} "
                 f"a rule letting every record through (one of a user's group rules is enough for Odoo).")
-    elif kind == "unused":
-        text = f"{n(found[1])}: no user, no access right, no record rule, no menu: unused."
+    elif kind == "nobody":
+        text = f"{n(found[1])}: {E(', '.join(found[2]))}."
     else:
-        text = (f"{len(found[1])} group(s) exist only in the database (made by hand or exported, not in any addon): "
-                + ", ".join(E(groups[k][0]) for k in found[1]) + ".")
-    label = {"risk": "Risk", "dup": "Duplicate", "noeffect": "No effect", "unused": "Unused", "db": "Not in code"}[kind]
-    return f'<li><span class="k {kind}">{label}</span>{text}</li>'
+        text = (plural(len(found[1]), "group exists", "groups exist") + " only in the database (made by hand or exported, "
+                "not in any addon): " + ", ".join(E(groups[k][0]) for k in found[1]) + ".")
+    return text
+
+
+def _group_findings(findings: list[list], groups: dict) -> str:
+    """What looks wrong in the groups, by kind (the user, 2026-12-20): a kind found several times is folded under its
+    count, the unused groups are on one line, so that the explorer below stays near."""
+    lines = []
+    for kind, (label, one, many) in GROUP_KINDS.items():
+        mine = [f for f in findings if f[0] == kind]
+        tag = f'<span class="k {kind}">{label}</span>'
+        if not mine:
+            continue
+        if kind == "unused":
+            lines.append(f'<li>{tag}{", ".join("<b>" + E(groups[f[1]][0]) + "</b>" for f in mine)}: nobody has '
+                         f'{"it" if len(mine) == 1 else "them"}, and nothing was found using {"it" if len(mine) == 1 else "them"} '
+                         '(access rights, rules, menus, views, actions, other groups, the code of your addons).</li>')
+        elif len(mine) == 1:
+            lines.append(f'<li>{tag}{_group_finding(mine[0], groups)}</li>')
+        else:
+            lines.append(f'<li><details class="gkind {kind}"><summary>{tag}{plural(len(mine), one, many)}</summary><ul>'
+                         + "".join(f"<li>{_group_finding(f, groups)}</li>" for f in mine) + '</ul></details></li>')
+    return "".join(lines)
 
 
 def _db_groups(scan: dict, svg: Optional[str]) -> str:
     """The groups and access rights of the database: what looks wrong, then the explorer (a model, a user, a group)."""
     data = scan['groups']
     groups, users = data['groups'], data['users']
-    order = {"risk": 0, "noeffect": 1, "dup": 2, "unused": 3, "db": 4}
-    finds = "".join(_group_finding(f, groups) for f in sorted(data['findings'], key=lambda f: order[f[0]]))
+    checked = 'uses' in data  # a scan of jsa 0.50 or older called unused groups that a view or the code uses
+    found = [f for f in data['findings'] if checked or f[0] != "unused"]
+    finds = _group_findings(found, groups)
+    if not checked:
+        finds += (f'<li><span class="k unused">Unused</span>not said: scan this database again '
+                  f'(<code>jsa structure -d {E(scan["db"])}</code>), jsa now checks what uses a group.</li>')
     models = sorted({a[0] for a in data['access']})
     payload = {**{k: data[k] for k in ('groups', 'users', 'access', 'rules', 'menus')}, 'models': models}
     graph = (f'<div><div class="gbox">{svg}</div><div class="legend2">'
@@ -720,8 +760,8 @@ def _db_groups(scan: dict, svg: Optional[str]) -> str:
             f'<script type="application/json" id="gdata">{json.dumps(payload).replace("</", "<" + chr(92) + "/")}</script></div>')
     mine = sum(1 for g in groups.values() if g[1] == "code")
     made = sum(1 for g in groups.values() if g[1] == "db")
-    summary = (f"{len(groups)} groups ({mine} of your addons, {made} only in the database) · {len(users)} internal users"
-               + (f" · {len(data['findings'])} thing(s) to look at" if data['findings'] else ""))
+    summary = (f"{plural(len(groups), 'group')} ({mine} of your addons, {made} only in the database) · "
+               + plural(len(users), "internal user") + (f" · {plural(len(found), 'thing')} to look at" if found else ""))
     return _part('dbgroups', f'Database {scan["db"]}: groups and access', summary,
                  f'<p class="meta" style="margin:0 0 10px">Scanned {_db_when(scan)}: the active internal users.</p>' + body)
 
@@ -916,7 +956,7 @@ def _trend_section(key: str, title: str, unit: str, is_open: bool, runs: list[di
     else:
         head += f'<span class="tnow">{number(points[-1][1])}{unit}</span>'
     if len(points) == 1:
-        return head + f'<span class="tnote">one run so far ({E(label(points[0][0]))})</span></summary></details>'
+        return head + f'<span class="tnote">one commit recorded so far ({E(label(points[0][0]))})</span></summary></details>'
     # the tooltip gives the Odoo version, and both dates for a run measured after its code was written (an old commit)
     tip = lambda r: label(r) + (f" · {r['commit'][:9]}" if r.get('commit') else "") + (f" · Odoo {r['odoo']}" if r.get('odoo') else "") + (
         f" (measured {str(r['date'])[:10]})" if r.get('code_date') and r.get('date') and str(r['code_date'])[:10] != str(r['date'])[:10] else "") + (
@@ -1017,7 +1057,7 @@ def _trend(runs: list[dict], events: list[dict] = (), measures: list[str] = (), 
         return ""  # a measure removed from config.toml
 
     last, day = runs[-1], lambda r: str(r.get('code_date') or r.get('date', ''))[:10]
-    facts = [f"{count} commits recorded, from {day(runs[0])} to {day(last)}{elsewhere}"]
+    facts = [f"{plural(count, 'commit')} recorded, from {day(runs[0])} to {day(last)}{elsewhere}"]
     if last.get('coverage') is not None:
         facts.append(f"coverage {number(last['coverage'])}%" + (f" (whole {number(last['coverage_whole'])}%)"
                                                                if last.get('coverage_whole') is not None else ""))

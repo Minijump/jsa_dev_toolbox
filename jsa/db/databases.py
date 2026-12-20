@@ -4,7 +4,7 @@ from pathlib import Path
 
 import typer
 
-from ..core import config, pg
+from ..core import config, odoo_db, pg
 from . import modules, restore_steps
 
 SNAPSHOT_SUFFIX = "__snapshot"
@@ -30,7 +30,8 @@ def list_db():
 
 
 def remove(db_name: str = typer.Argument(..., help="Name of the database to delete"), data_dir: Path = DATA_DIR_OPTION):
-    """Delete a database, its filestore and its snapshot (to delete only the snapshot: jsa remove <db>__snapshot)."""
+    """Delete a database, its filestore, its snapshot and its scan of jsa structure -d (to delete only the snapshot:
+    jsa remove <db>__snapshot)."""
     snap = db_name + SNAPSHOT_SUFFIX
     has_snapshot = pg.exists(snap)
     if not typer.confirm(f"Are you sure you want to delete the database '{db_name}'" + (" and its snapshot?" if has_snapshot else "?")):
@@ -40,6 +41,8 @@ def remove(db_name: str = typer.Argument(..., help="Name of the database to dele
     pg.drop_database(db_name, data_dir)
     if has_snapshot:
         pg.drop_database(snap, data_dir)
+    if odoo_db.forget_scan(db_name):
+        typer.echo("🧹 Its scan (jsa structure -d) is deleted too: the next jsa structure takes it out of the report")
     typer.echo(f"✅ Database '{db_name}'{' and its snapshot' if has_snapshot else ''} deleted successfully.")
 
 

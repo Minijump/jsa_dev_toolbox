@@ -255,14 +255,14 @@ def test_the_report_lists_the_changes_no_test_notices(tmp_path):
                          reviewed_changes={"bbbbbbbbbb": "the boundary has its own test elsewhere"})
     page = (tmp_path / "report.html").read_text(encoding="utf-8")
     section = page[page.index('<details class="part" id="mutation">'):page.index('<h2>Addons')]
-    assert ('<h2>Mutation testing: untested behaviour</h2><span class="psum">1 change(s) no test notices '
-            '(<span class="neg">+1 new</span>) · 1 addon(s)</span>') in section
+    assert ('<h2>Mutation testing: untested behaviour</h2><span class="psum">1 change no test notices '
+            '(<span class="neg">+1 new</span>) · 1 addon</span>') in section
     assert '<span class="rkind">33% of the changes reached · 25% of all</span>' in section
     assert section.index('<span class="tag">new</span><strong>Sale.compute</strong>') < section.index("Reviewed (1)")
-    assert '<a href="#mutation">1 new change(s) no test notices</a>: my_addon (1)' in page  # in what needs attention
+    assert '<a href="#mutation">1 new change no test notices</a>: my_addon (1)' in page  # in what needs attention
     assert "If <code>self.write({&#x27;state&#x27;: &#x27;done&#x27;})</code> is removed, no test fails." in section
     assert "Reviewed: the boundary has its own test elsewhere" in section and "checked by a real install" in section
-    assert "1 browser test(s) (tours) not run" in section and "<code>TestX.test_flaky</code>" in section
+    assert "1 browser test (tours) not run" in section and "<code>TestX.test_flaky</code>" in section
     assert section.count('<button class="copy"') == 1 and 'aria-label="Scores of my_addon"' in section  # two runs: a chart
     assert '<polyline class="l1"' in section  # of the changes reached, of all: two lines
     entry = report_html.mutation_entry("my_addon", RESULT["mutants"][0])
@@ -294,7 +294,7 @@ def test_a_result_measured_on_other_code_is_kept_flagged_and_not_shown(tmp_path,
             "measured it. Their results are kept, shown again once measured again (<code>jsa mutation my_addon</code>) "
             "or when the code is back (the branch they were measured on).") in section
     assert "rkind" not in section and "they can go" not in section  # no score; its reviewed change is not stale
-    assert 'data-key="mutation"' not in page and "new change(s) no test notices" not in page  # table, attention
+    assert 'data-key="mutation"' not in page and "no test notices</a>" not in page  # table, attention
     assert "gone" not in section  # an addon no longer in the codebase: left out
     assert "🧬 Mutation testing out of date, not shown (their code changed): my_addon" in capsys.readouterr().out
     assert json.loads((tmp_path / "mutation" / "my_addon.json").read_text())["code"] == "f1"  # the data is kept
@@ -327,7 +327,7 @@ def test_reviewed_changes_in_their_own_section(tmp_path, capsys):
 def test_the_reviewed_lines_matching_no_missed_change_anymore_can_go():
     reviewed = {"bbbbbbbbbb": "still missed", "cccccccccc": "a test notices it now", "zzzzzzzzzz": "its code changed"}
     section = report_html._mutation({"my_addon": RESULT}, reviewed)
-    assert ('2 <code>[[mutation]]</code> line(s) of <code>reviewed.toml</code> match no change the tests miss anymore '
+    assert ('2 <code>[[mutation]]</code> lines of <code>reviewed.toml</code> match no change the tests miss anymore '
             '(the code changed or was removed, or a test notices it now), they can go: <code>cccccccccc</code>, '
             '<code>zzzzzzzzzz</code>') in section
     assert "they can go" not in report_html._mutation({"my_addon": RESULT}, {"bbbbbbbbbb": "still missed"})

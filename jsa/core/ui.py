@@ -30,6 +30,11 @@ def open_file(path: Path):
     subprocess.run(command, capture_output=True)  # explorer.exe returns 1 even when it works
 
 
+def plural(n: int, one: str, many: str = None) -> str:
+    """'1 change', '3 changes'; `many` when it is not `one` with an s ('1 rule restricts', '2 rules restrict')."""
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
 def duration(seconds: float) -> str:
     """42s, 12m05s, 2h14m."""
     seconds = int(seconds)

@@ -6,8 +6,8 @@ table.items pre{margin:4px 0 0;font-size:12px;white-space:pre-wrap;background:va
 .explorer .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
 .explorer .bar label{font-size:13px;color:var(--ink2)}.explorer .bar input[type=search]{min-width:220px}
 .explorer .bar input::-webkit-calendar-picker-indicator{display:none!important}
-.gfind{margin:0 0 12px;padding-left:20px}.gfind li{margin:3px 0}.gfind .k{font-weight:600;margin-right:6px}
-.k.risk,.k.noeffect{color:var(--critical)}.k.dup{color:#8a6d00}.k.unused{color:var(--muted)}.k.db{color:#b35c00}
+.gfind{margin:0 0 12px;padding-left:20px}.gfind li{margin:3px 0}.gfind ul{margin:2px 0 6px;padding-left:34px}.gkind>summary{cursor:pointer}.gfind .k{font-weight:600;margin-right:6px}
+.k.risk,.k.noeffect{color:var(--critical)}.k.dup{color:#8a6d00}.k.unused,.k.nobody{color:var(--muted)}.k.db{color:#b35c00}
 .split{display:grid;grid-template-columns:minmax(0,3fr) minmax(320px,2fr);gap:14px;align-items:start}
 .split.alone{grid-template-columns:1fr}@media (max-width:900px){.split{grid-template-columns:1fr}}
 .gbox{background:#fcfcfb;border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:72vh;padding:6px}

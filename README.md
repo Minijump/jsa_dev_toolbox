@@ -31,7 +31,7 @@ run from that folder or below, or with `jsa -P <folder> <command>`.
 | `jsa reset <db>` | puts the database back to its snapshot, in seconds | |
 | `jsa clone <db> <new>` | copies a database and its filestore into a new one | `--no-snapshot`: do not save the copy as its snapshot |
 | `jsa list` | the local databases | |
-| `jsa remove <db>` | deletes a database, its filestore and its snapshot | |
+| `jsa remove <db>` | deletes a database, its filestore, its snapshot and its scan of `jsa structure -d` | |
 | `jsa pending-upgrades <db>` | the addons whose code version differs from the installed one, with the `-u` argument to paste | |
 | `jsa enterprise <db>` | the enterprise modules installed, and which of your modules need them | |
 | `jsa exp-date <db>` | pushes the expiration date to 2135 (`restore` already does it) | |

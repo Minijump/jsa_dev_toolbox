@@ -4,6 +4,8 @@ import pytest
 import typer
 
 from jsa.core import config, odoo_db, pg
+from jsa.core.ui import plural
+from jsa.db import databases
 from jsa.structure import codebase, database, report, report_html
 
 # a small database: a group made by hand implies the settings administrator; the warehouse lead implies Inventory /
@@ -136,7 +138,7 @@ def test_a_scan_is_saved_and_tags_what_is_new(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(odoo_db, "rows", lambda db, sql: [{"latest_version": "19.0.1.3"}])
     monkeypatch.setattr(database, "made_in_database", lambda db, cols: [dict(i) for i in made])
     monkeypatch.setattr(database, "edited_views", lambda db, cols: [])
-    monkeypatch.setattr(database, "groups_of", lambda db, cols, custom: {**DATA, "findings": []})
+    monkeypatch.setattr(database, "groups_of", lambda db, cols, custom, roots: {**DATA, "findings": []})
     monkeypatch.setattr(database, "profile_addons", lambda profile: {"base": None})
     first = database.scan("prod", "19", {}, [tmp_path / "roots"], tmp_path)
     assert first["odoo"] == "19" and first["profile"] == "19" and not first["items"][0]["new"]  # a first scan: nothing new
@@ -160,14 +162,14 @@ SCAN = {"db": "acme_prod", "date": "2026-12-08T10:00:00", "odoo": "19", "profile
                   {"id": "module:acme_hr", "category": "modules", "kind": "In the code, not installed here", "name": "acme_hr",
                    "about": "", "xml": None, "when": "", "code": None, "new": False}],
         "enterprise": {"needed": [["stock_barcode", ["acme_stock_barcode"]]], "apps": ["documents"], "others": []},
-        "groups": {**DATA, "findings": database.findings(DATA)}}
+        "groups": {**DATA, "held": [], "uses": {}, "findings": database.findings(DATA)}}
 
 
 def test_the_report_of_a_database():
     page = report_html.render({}, report.summarize({}), None, None, None, [], [], {"groups": "<svg><g class='graph'></g></svg>"},
                               {"generated_at": "2026-12-08T10:00:00", "database": SCAN})
     part = page[page.index('<details class="part" id="dbonly">'):page.index('<details class="part" id="dbent">')]
-    assert ('<h2>Database acme_prod: what is not in the code</h2><span class="psum">3 thing(s) not in the code '
+    assert ('<h2>Database acme_prod: what is not in the code</h2><span class="psum">3 things not in the code '
             '(<span class="neg">+1 new</span> since its previous scan) · 1 holding Python code</span>') in part
     assert part.index("Python code stored in the database") < part.index("Views of the modules edited in the database")
     assert "<span class=tag>new</span><b>Recompute &lt;margins&gt;</b><pre>for o in records:" in part
@@ -177,14 +179,14 @@ def test_the_report_of_a_database():
     assert "<td><code>stock_barcode</code></td><td>acme_stock_barcode</td>" in ent and "<code>documents</code>" in ent
     groups = page[page.index('id="dbgroups"'):]
     assert ('<span class="k risk">Risk</span><b>ACME / Sales Manager (old)</b> implies <b>Administration / Settings</b>: '
-            'whoever is given it can change every setting, users and access rights included (1 user(s) today).') in groups
+            'whoever is given it can change every setting, users and access rights included (1 user today).') in groups
     assert groups.index('class="k risk"') < groups.index('class="k noeffect"') < groups.index('class="k dup"')
-    assert "11 groups (3 of your addons, 2 only in the database) · 3 internal users · 5 thing(s) to look at" in groups
+    assert "11 groups (3 of your addons, 2 only in the database) · 3 internal users · 5 things to look at" in groups
     assert '<option value="sale.order">' in groups and '<option value="Chloé">' in groups
     data = json.loads(groups.split('<script type="application/json" id="gdata">')[1].split("</script>")[0])
     assert data["models"] == ["acme.zone", "sale.order"] and data["users"]["2"] == ["Bob", ["acme_sale.group_key_account"]]
     assert "(() => {" in page and "#dbgroups .gbox svg" in page  # the explorer, in its own function
-    assert "+1 new</span>" in page and '<a href="#dbonly">1 new thing(s) not in the code</a> in acme_prod' in page  # attention
+    assert "+1 new</span>" in page and '<a href="#dbonly">1 new thing not in the code</a> in acme_prod' in page  # attention
     plain = report_html.render({}, report.summarize({}), None, None, None, [], [], {}, {"generated_at": "2026-12-08T10:00:00"})
     assert 'id="dbonly"' not in plain and "#dbgroups .gbox svg" not in plain and ".gfind" not in plain
     nothing = {**SCAN, "items": [], "enterprise": {"needed": [], "apps": [], "others": []}}
@@ -227,7 +229,7 @@ def test_the_records_of_the_modules_compared_with_the_code():
     assert database.change_text("domain", "[('a', '=', 1)]", "[(1, '=', 1)]") == "domain: \"[('a', '=', 1)]\" → \"[(1, '=', 1)]\""
     assert database.change_text("domain", "[\n    ('a', '=', 1)\n]", "[(1, '=', 1)]") == "domain: \"[ ('a', '=', 1) ]\" → \"[(1, '=', 1)]\""
     long = "\n".join(f"line_{n} = {n}" for n in range(20))
-    assert database.change_text("code", long, long.replace("line_3 = 3", "line_3 = 4")) == "code: 2 line(s) changed"
+    assert database.change_text("code", long, long.replace("line_3 = 3", "line_3 = 4")) == "code: 2 lines changed"
     code = {("Record rule", "stock.stock_picking_rule"): row("stock", domain="[('company_id', 'in', company_ids)]", active=True),
             ("Scheduled action", "sale.send_invoice_cron"): row("sale", True, interval_number=1, active=False),
             ("Access right", "sale.access_sale_order"): row("sale", perm_unlink=False),
@@ -259,7 +261,7 @@ def test_a_comparison_is_kept_until_the_next_one(tmp_path, monkeypatch):
     monkeypatch.setattr(odoo_db, "rows", lambda db, sql: [{"latest_version": "19.0.1.3"}])
     monkeypatch.setattr(database, "made_in_database", lambda db, cols: [])
     monkeypatch.setattr(database, "edited_views", lambda db, cols: [])
-    monkeypatch.setattr(database, "groups_of", lambda db, cols, custom: {**DATA, "findings": []})
+    monkeypatch.setattr(database, "groups_of", lambda db, cols, custom, roots: {**DATA, "findings": []})
     monkeypatch.setattr(database, "profile_addons", lambda profile: {"base": None})
     differs = [{"id": "changed:stock.rule:Record rule", "category": "changed", "kind": "Record rule", "name": "r", "about": "",
                 "xml": "stock.rule", "when": "", "code": None, "what": "domain: …", "update": "…"}]
@@ -286,3 +288,86 @@ def test_compare_needs_a_database(monkeypatch, capsys):
         codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, measure_all=False,
                            mutation_scope="no", database_name=None, with_code=True, open_it=False)
     assert "--compare needs -d <database>" in capsys.readouterr().out
+
+
+def test_a_group_nobody_has_is_unused_only_when_nothing_uses_it(tmp_path, monkeypatch):
+    # DATA: nobody has db:23; ACME / Billing is added: nobody has it, a view and the code use it
+    groups = {**GROUPS, "acme_sale.group_billing": ["ACME / Billing", "code", []], "acme_sale.group_portal": ["ACME / Portal", "code", []]}
+    data = {**DATA, "groups": groups, "held": ["acme_sale.group_portal"],  # portal users have it: not listed as users
+            "uses": {"acme_sale.group_billing": ["1 view", "named in acme_sale/models/order.py"], "db:23": []}}
+    found = database.findings(data)
+    assert ["nobody", "acme_sale.group_billing", ["1 view", "named in acme_sale/models/order.py"]] in found
+    assert [f for f in found if f[0] == "unused"] == [["unused", "db:23"]]
+    assert not any("acme_sale.group_portal" in f[1:] for f in found)
+    # what names a group in the code: whole names only, not the line defining it
+    addon = tmp_path / "acme_sale"
+    (addon / "security").mkdir(parents=True)
+    (addon / "__manifest__.py").write_text("{'name': 'a'}")
+    (addon / "order.py").write_text("if self.env.user.has_group('acme_sale.group_billing'): pass")
+    (addon / "security" / "groups.xml").write_text('<record id="acme_sale.group_other" model="res.groups"/>\n'
+                                                   '<button groups="base.group_user,!acme_sale.group_billing"/>')
+    (addon / "notes.txt").write_text("acme_sale.group_other")  # not code
+    names = ["acme_sale.group_billing", "acme_sale.group_bill", "acme_sale.group_other"]
+    assert database.uses_in_code(names, [tmp_path]) == {
+        "acme_sale.group_billing": ["acme_sale/order.py", "acme_sale/security/groups.xml"]}
+    # in the database: every table pointing to a group, the views and the code naming it
+    asked = []
+
+    def rows(db, sql):
+        asked.append(sql)
+        if "pg_constraint" in sql:
+            return [{"tbl": t, "col": c} for t, c in (("digest_tip", "group_id"), ("ir_model_access", "group_id"),
+                                                      ("res_groups_implied_rel", "gid"), ("res_groups_implied_rel", "hid"))]
+        if "UNION ALL" in sql:
+            assert "res_groups_implied_rel.gid" not in sql  # what the group itself implies does not use it
+            return [{"place": "ir_model_access.group_id", "gid": 7, "n": 2}, {"place": "digest_tip.group_id", "gid": 7, "n": 1},
+                    {"place": "res_groups_implied_rel.hid", "gid": 8, "n": 1}]
+        return [{"body": '<a groups="acme_sale.group_billing"/><b groups="acme_sale.group_billing"/>'}] if "ir_ui_view" in sql else []
+    monkeypatch.setattr(odoo_db, "rows", rows)
+    uses = database.group_uses("db", {"ir_ui_view": {"arch_db": "jsonb"}},
+                               {"acme_sale.group_billing": 7, "db:8": 8, "acme_sale.group_bill": 9}, [tmp_path])
+    assert uses == {"acme_sale.group_billing": ["2 access rights", "1 row of digest_tip", "named in 1 view",
+                                                "named in acme_sale/order.py, acme_sale/security/groups.xml"],
+                    "db:8": ["1 group implying it"], "acme_sale.group_bill": []}
+    assert any("(t.arch_db->>'en_US') ~" in sql for sql in asked) and database.group_uses("db", {}, {}, []) == {}
+
+
+def test_the_findings_of_the_groups_are_folded_by_kind():
+    groups = {"g1": ["ACME / One", "db", []], "g2": ["ACME / <Two>", "db", []], "base.group_system": ["Settings", "std", []]}
+    html = report_html._group_findings(
+        [["unused", "g1"], ["risk", "g1", "base.group_system", 0], ["unused", "g2"], ["risk", "g2", "base.group_system", 2],
+         ["nobody", "g2", ["2 menus"]]], groups)
+    assert html.count("<details") == 1  # two risks: folded under their count; a kind found once, the unused: one line
+    assert "2 groups imply an administrator group</summary>" in html and html.index("Risk") < html.index("Nobody has it") < html.index("Unused")
+    assert "<b>ACME / &lt;Two&gt;</b>: 2 menus." in html
+    assert "</span><b>ACME / One</b>, <b>ACME / &lt;Two&gt;</b>: nobody has them, and nothing was found using them" in html
+    assert "(nobody has it today)" in html and "(2 users today)" in html
+    # a scan of jsa 0.50 or older: its unused groups may be used by a view, they are not shown as unused
+    old = {**SCAN, "groups": {**DATA, "findings": [["unused", "db:23"]]}}
+    page = report_html._db_groups(old, None)
+    assert "not said: scan this database again" in page and "nothing was found using" not in page and "to look at" not in page
+    assert plural(1, "change") == "1 change" and plural(0, "change") == "0 changes"
+    assert plural(2, "line matches", "lines match") == "2 lines match"
+
+
+def test_remove_deletes_the_scan_too(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(config, "TOOLBOX_DIR", tmp_path / "toolbox")
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "project" / "codebase_analysis")
+    folders = [tmp_path / "toolbox" / "codebase_analysis" / "database", tmp_path / "project" / "codebase_analysis" / "database"]
+    for folder in folders:
+        folder.mkdir(parents=True)
+        for name in ("prod.json", "prod_compare.log", "staging.json"):
+            (folder / name).write_text("{}")
+    dropped = []
+    monkeypatch.setattr(pg, "exists", lambda db: False)
+    monkeypatch.setattr(pg, "drop_database", lambda db, data_dir: dropped.append(db))
+    monkeypatch.setattr(databases.typer, "confirm", lambda question: False)
+    databases.remove("prod", tmp_path)
+    assert not dropped and (folders[0] / "prod.json").exists()  # cancelled: nothing deleted
+    monkeypatch.setattr(databases.typer, "confirm", lambda question: True)
+    databases.remove("prod", tmp_path)
+    assert dropped == ["prod"] and [sorted(p.name for p in f.iterdir()) for f in folders] == [["staging.json"]] * 2
+    assert "Its scan (jsa structure -d) is deleted too" in capsys.readouterr().out
+    databases.remove("other", tmp_path)
+    assert "scan" not in capsys.readouterr().out  # never scanned: nothing said
+    assert not odoo_db.forget_scan("../database/staging") and (folders[0] / "staging.json").exists()

@@ -265,7 +265,7 @@ def test_the_report_lists_the_findings_and_the_chart_counts_those_not_reviewed(t
     page = (out / "report.html").read_text(encoding="utf-8")
     assert ('<h2>Security review</h2><span class="psum">13 to review (<span class="neg">+1 new</span>) · 1 reviewed'
             '</span>') in page
-    assert '<a href="#security">1 new security finding(s) to review</a>: eval() or exec() (1)' in page  # on top too
+    assert '<a href="#security">1 new security finding to review</a>: eval() or exec() (1)' in page  # on top too
     assert 'data-security="13"' in page and '+1</span>' in page  # the table: to review, +1 new
     # each rule holds its findings, in its own fold, with the change since the previous report in its summary
     evals =page[page.index('data-rule="eval"'):page.index('</section>', page.index('data-rule="eval"'))]
@@ -274,7 +274,7 @@ def test_the_report_lists_the_findings_and_the_chart_counts_those_not_reviewed(t
     sudo_fold = page[page.index('data-rule="sudo_rpc"'):page.index('data-rule="route_sudo"')]
     assert "1 to review · 1 reviewed" in sudo_fold and "Reviewed: checked: managers only" in sudo_fold
     assert 'To switch it off, in config.toml: <code>[security] skip = ["sudo_rpc"]</code>' in sudo_fold
-    assert "match no finding anymore" in page and "<code>0000000000</code>" in page
+    assert "matches no finding anymore" in page and "<code>0000000000</code>" in page
 
     # a finding fixed: gone
     (roots / "my_addon" / "models" / "other.py").unlink()

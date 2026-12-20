@@ -1,8 +1,11 @@
 """Reading an Odoo database with SQL, read only: what any feature or plugin may need (the db commands, the report)."""
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from . import pg
+from . import config, pg
+
+SCANS = "database"  # the folder of the scans of jsa structure -d, in codebase_analysis/
 
 ENTERPRISE_LICENSE = "OEEL-1"
 ENTERPRISE_QUERY = f"""
@@ -47,6 +50,20 @@ def columns(db_name: str) -> dict[str, dict[str, str]]:
     for row in rows(db_name, "SELECT table_name AS t, column_name AS c, data_type AS d FROM information_schema.columns "
                              "WHERE table_schema = 'public'"):
         found.setdefault(row['t'], {})[row['c']] = row['d']
+    return found
+
+
+def forget_scan(db_name: str) -> bool:
+    """Delete what jsa structure -d saved about a database (its users' names are in it), in the analysis folder of the
+    project and in the toolbox's. True when there was something."""
+    if Path(db_name).name != db_name:  # not the name of a file
+        return False
+    found = False
+    for analysis in {config.ANALYSIS_DIR, config.TOOLBOX_DIR / "codebase_analysis"}:
+        for path in (analysis / SCANS / f"{db_name}.json", analysis / SCANS / f"{db_name}_compare.log"):
+            if path.is_file():
+                path.unlink()
+                found = True
     return found
 
 

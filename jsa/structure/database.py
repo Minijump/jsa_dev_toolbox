@@ -27,11 +27,19 @@ import typer
 
 from ..core import config, odoo, odoo_db, pg
 from ..core.addons import find_addons, profile_addons, read_manifests
+from ..core.ui import plural
 
 MARKS = ("__export__", "__import__", "studio_customization")  # XML ids that are not of a module of the code
 ADMIN_GROUPS = ("base.group_system", "base.group_erp_manager")  # their users change settings, users, access rights
 GENERATED_VIEWS = ("base.user_groups_view",)  # rewritten by Odoo when the groups change
-FOLDER = "database"
+FOLDER = odoo_db.SCANS
+# what points to a group, as the report names it: {table.column: one}; the other tables are named as they are
+USES = {"ir_model_access.group_id": "access right", "rule_group_rel.group_id": "record rule",
+        "ir_ui_menu_group_rel.gid": "menu", "ir_ui_view_group_rel.group_id": "view",
+        "ir_act_window_group_rel.gid": "window action", "ir_act_server_group_rel.gid": "server action",
+        "res_groups_report_rel.gid": "report", "ir_model_fields_group_rel.group_id": "field",
+        "res_groups_users_rel.gid": "inactive user"}
+CODE_FILES = (".py", ".xml", ".js", ".csv")  # where an addon can name a group
 # the categories of the report, most to look at first: (key, title, why)
 CATEGORIES = (
     ("code", "Python code stored in the database", "not in git, not reviewed, not tested"),
@@ -185,9 +193,69 @@ def perms(row: dict) -> str:
                    if row.get(key))
 
 
-def groups_of(db: str, cols: dict, custom: set[str]) -> dict:
+def named(names: list[str]) -> re.Pattern:
+    """Finds the XML ids of groups in a text, whole: acme.group_a, not acme.group_ab."""
+    return re.compile(r"(?<![\w.])(" + "|".join(re.escape(n) for n in sorted(names)) + r")(?!\w)")
+
+
+def uses_in_code(names: list[str], roots: list[Path]) -> dict[str, list[str]]:
+    """{group: the files of the addons naming it}: has_group(), groups="..." (not the line that defines it)."""
+    found: dict[str, list[str]] = {}
+    pattern = named(names)
+    for addon in find_addons(roots):
+        for path in sorted(p for p in addon.rglob("*") if p.suffix in CODE_FILES and p.is_file()):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for name in sorted({m.group(1) for m in pattern.finditer(text)
+                                if not re.search(r"""\sid\s*=\s*["']$""", text[max(0, m.start() - 12):m.start()])}):
+                found.setdefault(name, []).append(f"{addon.name}/{path.relative_to(addon).as_posix()}")
+    return found
+
+
+def group_uses(db: str, cols: dict, ids: dict[str, int], roots: list[Path]) -> dict[str, list[str]]:
+    """{group: what still uses it, in words}, of the groups `ids` ({key: id}) nobody has: every table pointing to a
+    group (foreign keys: access rights, menus, actions, dashboards...: a list by hand would miss some), the views,
+    server actions and record rules naming it, the code of the addons."""
+    found: dict[str, list[str]] = {key: [] for key in ids}
+    if not ids:
+        return found
+    key_of, numbers = {i: key for key, i in ids.items()}, ", ".join(str(i) for i in ids.values())
+    links = [link for link in odoo_db.rows(
+        db, "SELECT c.conrelid::regclass::text AS tbl, quote_ident(a.attname) AS col FROM pg_constraint c JOIN "
+            "pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] WHERE c.contype = 'f' AND "
+            "c.confrelid = 'res_groups'::regclass AND array_length(c.conkey, 1) = 1 ORDER BY 1, 2")
+             if (link['tbl'], link['col']) != ("res_groups_implied_rel", "gid")]  # what the group itself implies
+    if links:
+        for row in odoo_db.rows(db, " UNION ALL ".join(
+                f"SELECT '{link['tbl']}.{link['col']}' AS place, {link['col']} AS gid, count(*) AS n FROM {link['tbl']} "
+                f"WHERE {link['col']} IN ({numbers}) GROUP BY {link['col']}" for link in links)):
+            table = row['place'].split(".")[0]
+            found[key_of[row['gid']]].append(
+                plural(row['n'], "group implying it", "groups implying it") if row['place'] == "res_groups_implied_rel.hid"
+                else plural(row['n'], USES[row['place']]) if row['place'] in USES
+                else plural(row['n'], f"row of {table}", f"rows of {table}"))
+    names = [key for key in ids if not key.startswith("db:")]  # without XML id: nothing can name it
+    if not names:
+        return found
+    pattern = "(^|[^A-Za-z0-9_.])(" + "|".join(re.escape(n) for n in sorted(names)) + ")([^A-Za-z0-9_]|$)"
+    arch = "(t.arch_db->>'en_US')" if cols.get('ir_ui_view', {}).get('arch_db') == 'jsonb' else "t.arch_db"
+    whole, counts = named(names), {}
+    for label, table, text in (("view", "ir_ui_view", arch), ("server action", "ir_act_server", "t.code"),
+                               ("record rule", "ir_rule", "t.domain_force")):
+        for row in odoo_db.rows(db, f"SELECT {text} AS body FROM {table} t WHERE {text} ~ '{pattern}'"):
+            for name in set(whole.findall(row['body'])):
+                counts[name, label] = counts.get((name, label), 0) + 1
+    for (name, label), n in counts.items():
+        found[name].append(f"named in {plural(n, label)}")
+    for name, files in uses_in_code(names, roots).items():
+        more = len(files) - 2
+        found[name].append("named in " + ", ".join(files[:2]) + (f" and {plural(more, 'other file')}" if more > 0 else ""))
+    return found
+
+
+def groups_of(db: str, cols: dict, custom: set[str], roots: list[Path]) -> dict:
     """The groups (name, origin, what they imply), the internal active users (the groups they were given), the access
-    rights, the record rules and the number of menus of each group."""
+    rights, the record rules and the number of menus of each group; of the groups made here or in the code: those an
+    active user has (`held`, portal users included), and what still uses the others (`uses`)."""
     privilege = 'privilege_id' in cols.get('res_groups', {})
     table, column = ("res_groups_privilege", "privilege_id") if privilege else ("ir_module_category", "category_id")
     rows = odoo_db.rows(db, f"SELECT t.id, COALESCE((SELECT c.name->>'en_US' FROM {table} c WHERE c.id = t.{column}) "
@@ -222,7 +290,14 @@ def groups_of(db: str, cols: dict, custom: set[str]) -> dict:
                                          "ORDER BY m.model, t.id")]
     menus = {key[row['gid']]: row['n'] for row in odoo_db.rows(
         db, "SELECT gid, count(*) AS n FROM ir_ui_menu_group_rel GROUP BY gid") if row['gid'] in key}
-    data = {'groups': groups, 'users': users, 'access': access, 'rules': rules, 'menus': menus}
+    held = set()
+    for row in odoo_db.rows(db, "SELECT DISTINCT r.gid FROM res_groups_users_rel r JOIN res_users u ON u.id = r.uid "
+                                "WHERE u.active"):
+        held |= closure.get(key.get(row['gid']), set())
+    mine = {k: i for i, k in key.items() if groups[k][1] != "std"}
+    data = {'groups': groups, 'users': users, 'access': access, 'rules': rules, 'menus': menus,
+            'held': sorted(held & mine.keys()),
+            'uses': group_uses(db, cols, {k: i for k, i in mine.items() if k not in held}, roots)}
     data['findings'] = findings(data)
     return data
 
@@ -236,8 +311,9 @@ def findings(data: dict) -> list[list]:
     """What looks wrong in the groups, for the report: ['risk', group, admin group, users] (a group made here or in the
     code implies an administrator group), ['dup', group, implied, through] (a link the others already give),
     ['noeffect', rule name, model, group, through group] (a record rule that never restricts: one of the user's group
-    rules is enough for Odoo, and another one lets every record through), ['unused', group] (no user, access right,
-    rule nor menu), ['db', [groups]] (made in the database)."""
+    rules is enough for Odoo, and another one lets every record through), ['nobody', group, [uses]] (no active user
+    has it, but something uses it: removing it would break that), ['unused', group] (nobody has it, nothing found
+    using it), ['db', [groups]] (made in the database)."""
     groups = data['groups']
     implied = {k: g[2] for k, g in groups.items()}
     closure = closures(implied)
@@ -262,11 +338,10 @@ def findings(data: dict) -> list[list]:
         cover = lambda g: next((h for h, _ in opening if h in closure.get(g, {g})), None)
         if all(cover(g) for g in rule_groups):
             found.append(["noeffect", name, model, rule_groups[0], cover(rule_groups[0])])
-    own_access = {a[1] for a in data['access']}
-    own_rules = {g for r in data['rules'] for g in r[1]}
     for k in mine:
-        if not users_of(k) and k not in own_access and k not in own_rules and not data['menus'].get(k):
-            found.append(["unused", k])
+        if k not in data.get('held', ()) and not users_of(k):
+            uses = data.get('uses', {}).get(k)
+            found.append(["nobody", k, uses] if uses else ["unused", k])
     made = [k for k in mine if groups[k][1] == "db"]
     if made:
         found.append(["db", made])
@@ -382,7 +457,7 @@ def same(a, b) -> bool:
 
 def change_text(field: str, code, here) -> str:
     """'implies: + Billing', "interval_number: 1 → 4", the text as one line when short, else how many lines changed
-    ('code: 3 line(s) changed')."""
+    ('code: 3 lines changed')."""
     if isinstance(code, list) or isinstance(here, list):
         added, removed = sorted(set(here or []) - set(code or [])), sorted(set(code or []) - set(here or []))
         return f"{field}: " + "; ".join(([f"+ {', '.join(added)}"] if added else []) + ([f"− {', '.join(removed)}"] if removed else []))
@@ -390,7 +465,7 @@ def change_text(field: str, code, here) -> str:
         short = lambda text: " ".join(text.split())  # a domain written on several lines in the code
         if max(len(short(code)), len(short(here))) > 200:
             changed = sum(1 for line in difflib.ndiff(code.splitlines(), here.splitlines()) if line[:1] in "+-")
-            return f"{field}: {changed} line(s) changed"
+            return f"{field}: {plural(changed, 'line')} changed"
         code, here = short(code), short(here)
     show = lambda v: "yes" if v is True else "no" if v is False else "none" if v in (None, "") else repr(v) if isinstance(v, str) else str(v)
     return f"{field}: {show(code)} → {show(here)}"
@@ -498,7 +573,7 @@ def scan(db: str, profile_name: str, profile: dict, roots: list[Path], out_dir: 
     result = {'db': db, 'date': datetime.now().isoformat(timespec='seconds'), 'compared': compared,
               'previous': (previous or {}).get('date'), 'profile': profile_name,
               'odoo': (version[0]['latest_version'] or "").split(".")[0] if version else None,
-              'items': items, 'groups': groups_of(db, cols, set(custom)),
+              'items': items, 'groups': groups_of(db, cols, set(custom), roots),
               'enterprise': {'needed': [[m.name, m.needed_by] for m in enterprise if m.needed_by],
                              'apps': [m.name for m in enterprise if m.application and not m.needed_by],
                              'others': [m.name for m in enterprise if not m.application and not m.needed_by]}}

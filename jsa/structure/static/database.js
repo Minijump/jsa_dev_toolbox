@@ -75,7 +75,7 @@ function showGroup(k) {
     <h4>Implied by</h4>${impliedBy(k).map(glink).join(', ') || '<span class="no">no group</span>'}
     <h4>Users (${direct.length} given it, ${through.length} through another group)</h4>${direct.map(u => esc(U[u][0])).join(', ') || '<span class="no">none given it directly</span>'}
     ${through.length ? `<div class="src">through another group: ${through.map(u => esc(U[u][0])).join(', ')}</div>` : ''}
-    <h4>Menus</h4>${D.menus[k] ? D.menus[k] + ' menu(s) only for it' : '<span class="no">none only for it</span>'}
+    <h4>Menus</h4>${D.menus[k] ? D.menus[k] + (D.menus[k] === 1 ? ' menu' : ' menus') + ' only for it' : '<span class="no">none only for it</span>'}
     <h4>Access rights${state.model ? ' on ' + esc(state.model) : ''} (with what it implies)</h4>${filter}
     ${rights ? `<table><tr><th>Model</th><th>RWCD</th><th>From</th></tr>${rights}</table>` : '<span class="no">none</span>'}
     ${state.model ? which(state.model, closure(k)) : `<h4>Record rules</h4>${rulesHtml(D.rules.filter(r => r[1].some(g => closure(k).has(g))))}`}`;
