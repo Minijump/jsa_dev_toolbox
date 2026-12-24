@@ -424,3 +424,37 @@ def test_structure_runs_jsa_mutation_first_then_makes_one_report(tmp_path, monke
         run("all", coverage=False)
     assert calls[-1] == ("report", "19", False) and "❌ jsa mutation could not measure: a" in capsys.readouterr().out
 
+
+
+def test_an_addon_with_nothing_to_change_is_measured_and_kept(tmp_path, monkeypatch, capsys):
+    # the user's crash (2026-12-24): 0 mutants, the summary line read the duration measure() did not return
+    (tmp_path / "roots" / "plain").mkdir(parents=True)
+    (tmp_path / "roots" / "plain" / "__manifest__.py").write_text("{'name': 'plain', 'depends': ['base']}")
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "out")
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path / "roots"])
+    monkeypatch.setattr(config, "load_profile", lambda name, conf: {"python": "python", "db_prefix": "t",
+                                                                    "odoo_root": "odoo", "enterprise": None})
+    monkeypatch.setattr(mutation, "standard_depends", lambda profile: {"base": []})
+    monkeypatch.setattr(mutation.odoo, "source_version", lambda profile: "odoo")
+    monkeypatch.setattr(mutation.odoo, "major_version", lambda profile: 19)
+
+    class Made:  # the mutants script found nothing to change
+        returncode = 0
+
+        def communicate(self):
+            return "", ""
+
+    def made(profile, script, addon, copies, skip, **kw):
+        (tmp_path / copies / "mutants.json").write_text("[]")
+        return Made()
+
+    monkeypatch.setattr(mutation, "python_script", made)
+    for _ in range(2):
+        assert mutation.measure_addons({}, ["plain"], "19") == []
+    out = capsys.readouterr().out
+    assert "ℹ️ plain: nothing to change in its code (jsa only changes the code inside functions), no score" in out
+    assert "♻️ plain: unchanged since its last measure" in out  # kept: not made again
+    result = json.loads((tmp_path / "out" / "mutation" / "plain.json").read_text())
+    section = report_html._mutation({"plain": result}, {})
+    assert "Nothing to change in its code: jsa only changes the code inside functions." in section
+    assert '<span class="rcount">nothing to change</span>' in section and "Every change the tests reach" not in section

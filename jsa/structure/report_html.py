@@ -527,6 +527,8 @@ def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) ->
                 + (f' in {_seconds(result["seconds"])}' if result.get('seconds') else '') + '</p>'
                 + "".join(f'<p class="meta" style="margin:0 0 6px">{note}</p>' for note in notes))
         body += (f'<ul class="findings">{"".join(item(m) for m in to_review)}</ul>' if to_review else
+                 '<p class="meta">Nothing to change in its code: jsa only changes the code inside functions.</p>'
+                 if not result.get('mutants') else
                  '<p class="meta">Every change the tests reach is noticed.</p>' if not done else '')
         if done:
             body += (f'<details class="reviewed"><summary>Reviewed ({len(done)})</summary><ul class="findings">'
@@ -541,7 +543,8 @@ def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) ->
                      '<span class="lines">' + "".join(f'<span><i{" class=" + chr(34) + "l1" + chr(34) if n else ""}></i>'
                                                       f'{name}</span>' for n, name in enumerate(names)) + '</span></p>'
                      + line_chart(f"Scores of {addon}", runs, "%", 100, True, names=names))
-        count = ((f"{len(to_review)} not noticed" if to_review else "nothing to review")
+        count = ((f"{len(to_review)} not noticed" if to_review else "nothing to review" if result.get('mutants')
+                  else "nothing to change")
                  + (f' (<span class="neg">+{fresh} new</span>)' if fresh else "") + (f" · {len(done)} reviewed" if done else ""))
         folds.append(f'<details class="rule mutated" data-addon="{E(addon)}"><summary><span class="rname">{E(addon)}</span>'
                      f'<span class="rkind">{score(mutation_score(result))} of the changes reached · '

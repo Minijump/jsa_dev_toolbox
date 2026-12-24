@@ -146,8 +146,8 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
             typer.echo(f"⚠️ {name}: {line}")
         found = json.loads((copies / "mutants.json").read_text(encoding="utf-8"))
         typer.echo(f"🧬 {name}: {len(found)} mutants")
-        if not found:
-            return {'mutants': [], 'tests': 0}
+        if not found:  # nothing to run: no Odoo, no test
+            return {'mutants': [], 'tests': 0, 'seconds': round(time.monotonic() - started)}
         # the copy of the addon first in the addons path: Odoo takes it instead of the original
         mutated = {**profile, 'addons_paths': [str(copies), *profile['addons_paths']]}
         demo = odoo.demo_arguments(profile, True)
@@ -273,6 +273,7 @@ def check_again(name, survivors, every_test, mutated, deps_db, data_dir, log, de
 # ---------- command ----------
 
 SCOPES = ("measured", "all")  # --addons of jsa mutation, --mutation of jsa structure
+NOTHING_TO_CHANGE = "nothing to change in its code (jsa only changes the code inside functions)"
 
 
 def require_linux():
@@ -377,6 +378,9 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
         mark_new(result['mutants'], previous)
         results_dir().mkdir(parents=True, exist_ok=True)
         (results_dir() / f"{name}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        if not result['mutants']:  # kept like any result: not made again while the addon does not change
+            typer.echo(f"ℹ️ {name}: {NOTHING_TO_CHANGE}, no score")
+            continue
         value = report_html.mutation_score(result)
         typer.echo(f"{'✅' if not counts['survived'] else '🔎'} {name}: {counts['killed']} change(s) noticed by the tests, "
                    f"{counts['survived']} not noticed, {counts['not reached']} not reached by any test"
