@@ -41,9 +41,9 @@ document.querySelectorAll('.depgraph').forEach(box => {
     }
     g.classList.add(a.status);
     const shape = g.querySelector('ellipse'), text = g.querySelector('text');
-    painted.push([shape, a]);  // filled by its coverage, or its mutation score: red -> green (see paint)
+    painted.push([g, shape, a]);  // filled by its coverage, or its mutation score: red -> green (see paint)
     if (a.status === 'not_installable') text.textContent = '✖ ' + text.textContent;
-    if (a.status === 'failing') {  // a flag on the addon, its color still shows the coverage
+    if (a.status === 'failing') {  // a flag on the addon, its color still shows the measure chosen
       const flag = document.createElementNS(SVG, 'g'), dot = document.createElementNS(SVG, 'circle'), mark = document.createElementNS(SVG, 'text');
       const x = +shape.getAttribute('cx') + shape.getAttribute('rx') * 0.72, y = +shape.getAttribute('cy') - shape.getAttribute('ry') * 0.72;
       flag.setAttribute('class', 'flag');
@@ -82,7 +82,11 @@ document.querySelectorAll('.depgraph').forEach(box => {
   };
   box.zoom(0);
 });
-const paint = by => painted.forEach(([shape, a]) => shape.style.fill = a[by] || '');  // none: not measured
+// no value for the measure chosen: blank, a dashed border (a not installable addon keeps its red border)
+const paint = by => painted.forEach(([g, shape, a]) => {
+  shape.style.fill = a[by] || '';
+  g.classList.toggle('blank', !a[by] && a.status !== 'not_installable');
+});
 paint('color');
 // ----- security review, mutation testing: the lines to copy into reviewed.toml
 document.querySelectorAll('button.copy').forEach(btn => btn.addEventListener('click', () => {

@@ -108,8 +108,9 @@ def _tests_html(entry: dict, newly: int = 0) -> str:
     return main + line
 
 
-def _tip(entry: dict, mutation: Optional[dict] = None) -> str:
-    """Tooltip of an addon in the graph. mutation: the result of its last jsa mutation."""
+def _tip(entry: dict, mutation: Optional[dict] = None, outdated: bool = False) -> str:
+    """Tooltip of an addon in the graph. mutation: the result of its last jsa mutation on today's code; outdated:
+    its result was measured on other code (not shown)."""
     state = report.status(entry)
     parts = [STATUS[state][0].lower()]
     if isinstance(entry.get('coverage'), int) and entry['coverage'] >= 0:
@@ -122,6 +123,10 @@ def _tip(entry: dict, mutation: Optional[dict] = None) -> str:
         reached = mutation_score(mutation)
         parts.append(f"mutation score {mutation_score_all(mutation)}% of all the changes"
                      + (f" ({reached}% of those reached)" if reached is not None else ""))
+    elif mutation:  # measured: nothing jsa changes in its code
+        parts.append("jsa mutation: nothing to change in its code")
+    elif outdated:
+        parts.append("jsa mutation: out of date (its code changed since)")
     return ", ".join(parts + [f"{entry.get('loc', 0):,} lines"])
 
 
@@ -791,7 +796,7 @@ def _graph(graphs: dict, mutation: bool = False) -> str:
             '<input type="checkbox" id="dup"> Show duplicate links<span id="dupcount"></span></label>'
             + ('<label>Color by <select id="colorby"><option value="color" data-name="Coverage" data-none="not measured">'
                'coverage</option><option value="mutation" data-name="Mutation score (of all the changes)" '
-               'data-none="not run by jsa mutation">mutation score</option></select></label>' if mutation else '') +
+               'data-none="no score: not run by jsa mutation, out of date, or nothing to change">mutation score</option></select></label>' if mutation else '') +
             '<input type="search" id="gsearch" placeholder="Find an addon" aria-label="Find an addon in the graph">'
             '<button data-zoom="0.8" aria-label="Zoom out">−</button><button data-zoom="1.25" aria-label="Zoom in">+</button>'
             '<button data-zoom="0">Fit</button><button id="download">Download image</button>'
@@ -1084,7 +1089,8 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
     score = lambda name: mutation_score_all(mutation[name]) if name in mutation else None
     data = {'addons': {name: {'status': report.status(e), 'color': coverage_color(e['coverage']) if measured(e) else None,
                               'mutation': None if score(name) is None else coverage_color(score(name)),
-                              'tip': _tip(e, mutation.get(name))} for name, e in state.items()},
+                              'tip': _tip(e, mutation.get(name), name in (meta.get('mutation_outdated') or {}))}
+                     for name, e in state.items()},
             'enterprise': sorted({module for e in state.values() for module in e.get('enterprise') or []}),
             'duplicates': graphs.get('duplicates', [])}
     when = meta['generated_at'][:16].replace('T', ' ')

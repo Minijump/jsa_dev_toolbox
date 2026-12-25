@@ -592,6 +592,16 @@ def test_the_graph_can_color_the_addons_by_their_mutation_score():
     assert '<select id="colorby">' in page and 'data-name="Mutation score (of all the changes)"' in page
     without = report_html.render(state, report.summarize(state), None, None, None, [], [], graphs, {"generated_at": "2026-01-01T10:00:00"})
     assert 'id="colorby"' not in without and '<span id="colorname">Coverage</span>' in without  # coverage only
+    # the user's case (2026-12-25): measured by jsa structure --mutation, never by -c: a mutation color, no coverage one
+    # (the page's dashed border follows the color chosen); run but no score: the tooltip says why
+    state = {"c": {"coverage": None, "loc": 10, "depends": []}, "d": {**state["a"]}, "e": {**state["a"]}}
+    meta = {"generated_at": "2026-01-01T10:00:00", "mutation": {"c": {"mutants": mutants}, "d": {"mutants": []}},
+            "mutation_outdated": {"e": {"mutants": mutants}}}
+    data = json.loads(report_html.render(state, report.summarize(state), None, None, None, [], [], graphs, meta)
+                      .split('<script type="application/json" id="data">')[1].split("</script>")[0])["addons"]
+    assert data["c"]["color"] is None and data["c"]["mutation"] == report_html.coverage_color(50)
+    assert data["d"]["mutation"] is None and "jsa mutation: nothing to change in its code" in data["d"]["tip"]
+    assert data["e"]["mutation"] is None and "jsa mutation: out of date (its code changed since)" in data["e"]["tip"]
 
 
 def test_without_a_profile_the_one_running_the_odoo_version_of_the_addons(tmp_path, monkeypatch, capsys):
