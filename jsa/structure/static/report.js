@@ -18,7 +18,8 @@ if (table) {
   }));
   const search = document.getElementById('search'), only = document.getElementById('only');
   const filter = () => table.querySelectorAll('tbody.addon').forEach(b => {
-    const match = only.value === 'enterprise' ? b.dataset.ent > 0 : (!only.value || b.dataset.status === only.value);
+    const counted = {enterprise: 'ent', survivors: 'survivors', security: 'security'}[only.value];
+    const match = counted ? b.dataset[counted] > 0 : (!only.value || b.dataset.status === only.value);
     const shown = b.dataset.name.includes(search.value.trim().toLowerCase()) && match;
     b.style.display = shown ? '' : 'none';
   });
@@ -88,7 +89,7 @@ const paint = by => painted.forEach(([g, shape, a]) => {
   g.classList.toggle('blank', !a[by] && a.status !== 'not_installable');
 });
 paint('color');
-// ----- security review, mutation testing: the lines to copy into reviewed.toml
+// ----- the findings of the security review and jsa mutation (in the lines of the table): the lines to copy into reviewed.toml
 document.querySelectorAll('button.copy').forEach(btn => btn.addEventListener('click', () => {
   const text = btn.dataset.copy, label = btn.textContent;
   const done = () => { btn.textContent = 'Copied: paste it into reviewed.toml, then say why in reason'; setTimeout(() => btn.textContent = label, 2500); };
@@ -100,10 +101,28 @@ document.querySelectorAll('button.copy').forEach(btn => btn.addEventListener('cl
   };
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, byHand); else byHand();
 }));
-// ----- the sections that fold: a link to one (#security) opens it
-const openPart = id => { const d = id && document.getElementById(id); if (d && d.tagName === 'DETAILS') d.open = true; };
+// ----- a link to a part of the page (#security, #rule-csrf_off, #addon-x-mutation) opens what holds it: the folded
+// sections, the line of the addon in the table (shown again if a filter hid it)
+const openPart = id => {
+  const target = id && document.getElementById(id);
+  for (let n = target; n; n = n.parentElement) {
+    if (n.tagName === 'DETAILS') n.open = true;
+    if (n.matches('tbody.addon')) { n.classList.add('open'); n.style.display = ''; }
+  }
+  return target;
+};
 document.addEventListener('click', e => { const a = e.target.closest('a[href^="#"]'); if (a) openPart(a.getAttribute('href').slice(1)); });
-window.addEventListener('hashchange', () => openPart(location.hash.slice(1))); openPart(location.hash.slice(1));
+window.addEventListener('hashchange', () => openPart(location.hash.slice(1)));
+{ const target = openPart(decodeURIComponent(location.hash.slice(1))); if (target) target.scrollIntoView(); }
+// ----- the pop-up telling how the mutation scores are computed (one for the page); a click beside it closes it
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-dialog]'), dialog = btn && document.getElementById(btn.dataset.dialog);
+  if (dialog) dialog.showModal();
+});
+document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('click', e => {
+  const r = dialog.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
+}));
 // a chart zoomed on its values (at first) or from 0
 document.querySelectorAll('details.trend button.axis').forEach(btn => btn.addEventListener('click', () => {
   const section = btn.closest('details.trend'), from0 = section.classList.toggle('from0');

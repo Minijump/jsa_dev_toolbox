@@ -84,7 +84,6 @@ details.rule>summary:hover .rname{color:var(--accent)}
 .rname{font-weight:600}.rkind{color:var(--ink2);font-size:13px}.rcount{font-variant-numeric:tabular-nums}
 details.rule>p{color:var(--ink2);margin:4px 0 6px 22px;max-width:900px}details.rule>ul.findings{margin-left:22px}
 details.reviewed{margin:0 0 10px 22px}details.reviewed>summary{cursor:pointer}
-details.rule.mutated>summary{grid-template-columns:10px minmax(180px,320px) 340px 1fr}.mbody{margin-left:22px}
 .scores{color:var(--ink2);margin:0 0 6px}.scores p{margin:0 0 4px}.scores ul{margin:0 0 6px;padding-left:22px}
 details.how{margin:0 0 12px}details.how>summary{cursor:pointer;color:var(--ink2)}
 details.how table{margin:8px 0}details.how td{vertical-align:top}details.how td:first-child{white-space:nowrap}details.how>p{color:var(--ink2);margin:4px 0 0}
@@ -95,6 +94,18 @@ details.part>summary::-webkit-details-marker{display:none}
 details.part>summary::before{content:"▸";color:var(--muted)}details.part[open]>summary::before{content:"▾"}
 details.part>summary h2{margin:0}details.part>summary:hover h2{color:var(--accent)}
 .psum{color:var(--ink2)}.pbody{padding:0 0 16px}
+section>.shead{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;margin:0 0 12px}section>.shead h2{margin:0}
+table.rules td{vertical-align:top}table.rules td.num,.nw{white-space:nowrap}[id^="addon-"],[id^="rule-"]{scroll-margin-top:14px}table.rules tr.quiet td{color:var(--muted)}
+details.rdoc>summary{cursor:pointer;list-style:none}details.rdoc>summary::-webkit-details-marker{display:none}
+details.rdoc>summary::before{content:"▸ ";color:var(--muted)}details.rdoc[open]>summary::before{content:"▾ "}
+details.rdoc>summary:hover strong{color:var(--accent)}details.rdoc>p{color:var(--ink2);margin:6px 0 0 14px;max-width:820px}
+.detail .hnote{font-weight:400;color:var(--ink2);margin-left:8px}.detail .rulename{margin:10px 0 0;color:var(--ink)}
+button.linky{border:none;background:none;padding:0;color:var(--accent);text-decoration:underline}
+button.linky:hover{background:none}
+dialog#how-mutation{max-width:920px;width:calc(100% - 40px);max-height:85vh;border:1px solid var(--border);
+border-radius:10px;background:var(--surface);color:var(--ink);padding:18px 22px}
+dialog#how-mutation::backdrop{background:rgba(0,0,0,.4)}dialog#how-mutation form{float:right;margin:-6px -8px 0 0}
+dialog#how-mutation .close{font-size:18px;line-height:1;padding:2px 9px}
 a{color:var(--accent)}
 .whole.bad{color:var(--serious)}
 footer{color:var(--muted);font-size:12px;margin-top:8px}

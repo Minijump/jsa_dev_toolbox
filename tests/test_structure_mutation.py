@@ -254,12 +254,16 @@ def test_the_report_lists_the_changes_no_test_notices(tmp_path):
                          {"my_addon": {"fingerprint": "f1"}, "other": {"fingerprint": "f9"}},
                          reviewed_changes={"bbbbbbbbbb": "the boundary has its own test elsewhere"})
     page = (tmp_path / "report.html").read_text(encoding="utf-8")
-    section = page[page.index('<details class="part" id="mutation">'):page.index('<h2>Addons')]
-    assert ('<h2>Mutation testing: untested behaviour</h2><span class="psum">1 change no test notices '
-            '(<span class="neg">+1 new</span>) · 1 addon</span>') in section
-    assert '<span class="rkind">33% of the changes reached · 25% of all</span>' in section
+    # in the line of the addon (the user, 2026-12-25: no section of its own)
+    assert 'id="mutation"' not in page
+    start = page.index('<h3 id="addon-my_addon-mutation">')
+    section = page[start:page.index("<h3>Dependencies</h3>", start)]
+    assert ('Mutation testing <span class="hnote">33% of the changes reached · 25% of all · 1 not noticed '
+            '(<span class="neg">+1 new</span>) · 1 reviewed · <button type="button" class="linky" '
+            'data-dialog="how-mutation">how the scores are computed</button></span></h3>') in section
     assert section.index('<span class="tag">new</span><strong>Sale.compute</strong>') < section.index("Reviewed (1)")
-    assert '<a href="#mutation">1 new change no test notices</a>: my_addon (1)' in page  # in what needs attention
+    assert '1 new change no test notices: <a href="#addon-my_addon-mutation">my_addon</a> (1)' in page  # needs attention
+    assert 'data-survivors="1"' in page and '<option value="survivors">Changes no test notices to review</option>' in page
     assert "If <code>self.write({&#x27;state&#x27;: &#x27;done&#x27;})</code> is removed, no test fails." in section
     assert "Reviewed: the boundary has its own test elsewhere" in section and "checked by a real install" in section
     assert "1 browser test (tours) not run" in section and "<code>TestX.test_flaky</code>" in section
@@ -268,14 +272,16 @@ def test_the_report_lists_the_changes_no_test_notices(tmp_path):
     entry = report_html.mutation_entry("my_addon", RESULT["mutants"][0])
     assert entry.startswith('[[mutation]]\nid = "aaaaaaaaaa"  # my_addon/models/sale.py:21 | Sale.compute | remove call\n')
     assert 'data-key="mutation"' in page and 'data-mutation="33"' in page and 'data-mutation="-1"' in page
-    # the two scores with their formula, how the changes are made folded (not what mutation testing is)
-    assert "<li><strong>of all the changes</strong> = noticed ÷ (noticed + not noticed + not reached)</li>" in section
-    assert '<details class="how"><summary>How the changes are made</summary>' in section and "changes the code" not in section
-    assert "<td>comparison</td>" in section and "<code>qty &gt; 10</code> → <code>qty &lt;= 10</code>" in section
+    # the two scores with their formula, how the changes are made folded (not what mutation testing is): a pop-up
+    how = page[page.index('<dialog id="how-mutation">'):page.index('</dialog>')]
+    assert page.count('<dialog id="how-mutation">') == 1
+    assert "<li><strong>of all the changes</strong> = noticed ÷ (noticed + not noticed + not reached)</li>" in how
+    assert '<details class="how"><summary>How the changes are made</summary>' in how and "changes the code" not in how
+    assert "<td>comparison</td>" in how and "<code>qty &gt; 10</code> → <code>qty &lt;= 10</code>" in how
     # Coverage, Mutation, Tests next to each other: as narrow as their content, Mutation not aligned right
     assert ('<th data-key="coverage" class="tight">Coverage</th><th data-key="mutation" class="tight">Mutation</th>'
             '<th data-key="tests" class="tight">Tests</th>') in page
-    assert "Out of date" not in page
+    assert "out of date" not in page.lower()
 
 
 def test_a_result_measured_on_other_code_is_kept_flagged_and_not_shown(tmp_path, capsys):
@@ -288,19 +294,21 @@ def test_a_result_measured_on_other_code_is_kept_flagged_and_not_shown(tmp_path,
                                               {"my_addon": {"fingerprint": code}}, reviewed_changes=reviewed)
     write("f2")  # its code changed (another branch): kept, flagged, not shown
     page = (tmp_path / "report.html").read_text(encoding="utf-8")
-    section = page[page.index('<details class="part" id="mutation">'):page.index('<h2>Addons')]
-    assert "<span class=\"psum\">nothing measured on today's code · 1 out of date</span>" in section
-    assert ("Out of date, not shown: <code>my_addon</code>: their code changed since <code>jsa mutation</code> "
-            "measured it. Their results are kept, shown again once measured again (<code>jsa mutation my_addon</code>) "
-            "or when the code is back (the branch they were measured on).") in section
-    assert "rkind" not in section and "they can go" not in section  # no score; its reviewed change is not stale
-    assert 'data-key="mutation"' not in page and "no test notices</a>" not in page  # table, attention
-    assert "gone" not in section  # an addon no longer in the codebase: left out
+    start = page.index('<h3 id="addon-my_addon-mutation">')
+    section = page[start:page.index("<h3>Dependencies</h3>", start)]
+    assert 'Mutation testing <span class="hnote">out of date · <button' in section
+    assert ("Its code changed since <code>jsa mutation</code> measured it: its result is kept, not shown, shown again "
+            "once measured again (<code>jsa mutation my_addon</code>) or when the code is back (the branch it was "
+            "measured on).") in section
+    assert "of the changes reached" not in section and "they can go" not in page  # no score; its reviewed change is not stale
+    assert '<span class="whole">out of date</span>' in page and 'data-mutation="-1"' in page  # the table: no score
+    assert "no test notices:" not in page and '<dialog id="how-mutation">' in page  # attention; the pop-up
+    assert 'id="addon-gone' not in page  # an addon no longer in the codebase: left out
     assert "🧬 Mutation testing out of date, not shown (their code changed): my_addon" in capsys.readouterr().out
     assert json.loads((tmp_path / "mutation" / "my_addon.json").read_text())["code"] == "f1"  # the data is kept
     write("f1")  # the code is back (the branch it was measured on): shown again
     page = (tmp_path / "report.html").read_text(encoding="utf-8")
-    assert "Out of date" not in page and '<span class="rkind">33% of the changes reached · 25% of all</span>' in page
+    assert '<span class="whole">out of date</span>' not in page and '<span class="hnote">33% of the changes reached' in page
     current, outdated = report.current_mutation({"a": {"mutants": []}}, {"a": {"fingerprint": "x"}})
     assert current == {} and list(outdated) == ["a"]  # measured by jsa 0.46 or older: no code recorded, out of date
 
@@ -325,12 +333,18 @@ def test_reviewed_changes_in_their_own_section(tmp_path, capsys):
 
 
 def test_the_reviewed_lines_matching_no_missed_change_anymore_can_go():
+    state = {"my_addon": {"loc": 10, "depends": [], "coverage": 60, "tests": 4, "failed": []}}
+    page = lambda reviewed, results: report_html.render(
+        state, report.summarize(state), None, None, None, [], [], {},
+        {"generated_at": "2026-11-24T10:00:00", "mutation": results, "reviewed_changes": reviewed})
     reviewed = {"bbbbbbbbbb": "still missed", "cccccccccc": "a test notices it now", "zzzzzzzzzz": "its code changed"}
-    section = report_html._mutation({"my_addon": RESULT}, reviewed)
+    told = page(reviewed, {"my_addon": RESULT})
+    attention = told[told.index('<section id="attention">'):told.index("</section>")]  # at the end of Needs attention
     assert ('2 <code>[[mutation]]</code> lines of <code>reviewed.toml</code> match no change the tests miss anymore '
             '(the code changed or was removed, or a test notices it now), they can go: <code>cccccccccc</code>, '
-            '<code>zzzzzzzzzz</code>') in section
-    assert "they can go" not in report_html._mutation({"my_addon": RESULT}, {"bbbbbbbbbb": "still missed"})
+            '<code>zzzzzzzzzz</code>') in attention
+    assert "they can go" not in page({"bbbbbbbbbb": "still missed"}, {"my_addon": RESULT})
+    assert "they can go" not in page(reviewed, {})  # jsa mutation never run: nothing said
 
 
 def test_mutation_needs_linux_and_addons(monkeypatch, capsys):
@@ -455,6 +469,6 @@ def test_an_addon_with_nothing_to_change_is_measured_and_kept(tmp_path, monkeypa
     assert "ℹ️ plain: nothing to change in its code (jsa only changes the code inside functions), no score" in out
     assert "♻️ plain: unchanged since its last measure" in out  # kept: not made again
     result = json.loads((tmp_path / "out" / "mutation" / "plain.json").read_text())
-    section = report_html._mutation({"plain": result}, {})
+    section = report_html._addon_mutation("plain", result, {})
     assert "Nothing to change in its code: jsa only changes the code inside functions." in section
-    assert '<span class="rcount">nothing to change</span>' in section and "Every change the tests reach" not in section
+    assert '<span class="hnote">nothing to change · <button' in section and "Every change the tests reach" not in section

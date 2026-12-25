@@ -105,9 +105,13 @@ def test_enterprise_dependencies(tmp_path):
     never_checked = {"a": {"depends": ["web_studio"]}}
     assert report.compute_diff(never_checked, new)["enterprise_added"] == []  # first check: not a change
     html = report_html.render(new, report.summarize(new), None, None, None, [], [], {}, {"generated_at": "2026-01-01T10:00:00"})
-    for expected in ('<h2>Dependencies on Odoo enterprise</h2><span class="psum">1 module, 2 addons</span>', "through a",
+    # no section of its own (the user, 2026-12-25): the modules in the tile, each addon's in its line, a filter
+    for expected in ('<div class="sub">addons using web_studio</div>', "web_studio (direct)", "web_studio (through a)",
                      "Needs Odoo enterprise"):
         assert expected in html
+    assert "Dependencies on Odoo enterprise" not in html
+    many = report_html._tiles(report.summarize(new), None, [], [f"module_{n}" for n in range(9)])
+    assert "addons using 9 modules" in many and "The modules: module_0, module_1" in many  # all of them in the tooltip
 
 
 def test_problem_with_all_the_addons_is_failing():
@@ -238,7 +242,9 @@ def test_the_trend_shows_the_recorded_commits_of_the_branch(tmp_path):
         config.TOOLBOX_DIR, config.PROJECT_DIR = old_toolbox, old_project
     page = (tmp_path / "report.html").read_text(encoding="utf-8")
     assert '<p class="meta small">branch <strong>main</strong> · commit bbbbbbbbb of 2026-10-02 10:00</p>' in page
-    trend = page[page.index('id="trends"'):page.index('id="security"') if 'id="security"' in page else page.index("<h2>Addons")]
+    # after the dependency graph, open, not folding (the user, 2026-12-25)
+    assert page.index("<h2>Addons") < page.index("<h2>Dependency graph</h2>") < page.index('<section id="trends">')
+    trend = page[page.index('<section id="trends">'):page.index("<footer>")]
     assert "2 commits recorded" in trend and "(1 recorded in other branches not shown)" in trend  # f... is elsewhere
     assert "<title>Release 2.0</title>" in trend  # the events of backfill.toml
     # the tiles: compared with the most recent recorded commit, not with the commit of the code itself (the same code)
@@ -510,18 +516,21 @@ def test_needs_attention_says_what_got_worse_first(tmp_path):
     diff = report.compute_diff(old, new)
     assert diff["whole_could_to_cant"] == ["w"] and diff["newly_failing"] == [("a", ["T.new"])]
     page = report_html._attention(new, report.summarize(new), report.summarize(old), diff, "2026-11-25T10:00:00",
-                                  findings=({"eval() or exec()": 2}, 1), survivors={"a": 1})
+                                  findings=({"eval() or exec()": 2}, 1), survivors={"a": 1},
+                                  stale_changes=["0123456789"])
     items = page[page.index("<ul>"):page.index("</ul>")]
     assert items.index("Coverage down") < items.index("<strong>x</strong>: x")  # what is new first, then what still is
     assert '<span class="tag">new</span><code>T.new</code>' in items and "<code>T.old</code>" in items
     assert '<strong>a</strong>: 80% → 78% (<span class="neg">-2 pts</span>)' in items  # coverage down, per addon
     assert '<span class="tag">new</span>cannot be installed with all the addons (conflicts with b)' in items
     assert '<a href="#security">2 new security findings to review</a>: eval() or exec() (2)' in items
-    assert '<a href="#mutation">1 new change no test notices</a>: a (1)' in items
+    assert '1 new change no test notices: <a href="#addon-a-mutation">a</a> (1)' in items  # its line in the table
     assert "<strong>c</strong>: a new addon without tests" in items
     assert "coverage up: b +4 pts" in page and "1 security finding gone" in page  # what got better, one line
-    assert '<details class="part" id="attention" open><summary><h2>Needs attention</h2><span class="psum">' \
+    assert '<section id="attention"><div class="shead"><h2>Needs attention</h2><span class="psum">' \
            '<span class="neg">6 new</span> · 1 still to fix (since the report of 2026-11-25 10:00)</span>' in page
+    assert ("1 <code>[[mutation]]</code> line of <code>reviewed.toml</code> matches no change the tests miss anymore"
+            in page and "it can go: <code>0123456789</code>" in page)
     calm = report_html._attention({"a": entry(80)}, {}, None, None, None)
     assert '<span class="psum">nothing</span>' in calm and "Nothing needs attention." in calm
 

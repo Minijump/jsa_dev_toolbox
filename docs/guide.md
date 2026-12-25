@@ -161,28 +161,33 @@ then the other applications and modules. Useful before moving a database to the 
 ## Codebase report and test coverage
 
 `jsa structure` writes `codebase_analysis/report.html`, a single page that works offline (`jsa report` opens it).
-From the top: the tiles, what needs attention, the detailed sections (folded, each with a one-line summary of what
-it holds and what changed: a click opens one), then the table of the addons and the dependency graph.
+From the top: the tiles, what needs attention, the security review (folded), the table of the addons (everything
+about an addon is in its line), the dependency graph, then the trends.
 
 ![Overview of the report](images/report_overview.png)
 
 - **Tiles**: addons, lines of code (without tests, translations and migrations), coverage (branch coverage: each
   line, and each direction of each `if`, of the code inside functions run by the tests: see below), tests, addons
-  that cannot be installed, dependencies on Odoo enterprise; the measures per module, with the whole one under them
-  (see "Measuring the coverage"), and their change since the last run.
+  that cannot be installed, dependencies on Odoo enterprise (the addons depending directly on an enterprise module,
+  and which modules); the measures per module, with the whole one under them (see "Measuring the coverage"), and
+  their change since the last run.
 - **Needs attention**, open: what got worse since the previous report, tagged *new* and first (tests failing now,
   per module or with all the addons; an addon that does not install anymore; coverage going down, per addon and in
   total; new security findings; new changes no test notices, from `jsa mutation`; a new dependency on Odoo
   enterprise; a new addon without tests), then what is still to fix, and in one line what got better (tests fixed,
-  coverage up, findings gone). A link opens its section. "The previous report" is the last one where something
-  changed: a report made again without any change (`jsa mutation`, `jsa structure` without `-c`) keeps saying the same.
-- **Detailed sections**, folded: the trends, the security review, mutation testing, the dependencies on Odoo
-  enterprise (direct, and through another custom addon; the new ones tagged), the tests of the standard modules.
-- **A table of the addons**, sortable and filterable: coverage per module (its change since the previous report)
-  then whole, the mutation scores once `jsa mutation` measured the addon, one column for the tests (passed, or how
-  many failed and how many of them since the previous report, the whole run when it differs), lines of code,
-  enterprise dependencies, security findings to review (+ the new ones). A new addon is tagged. A click opens the
-  failed tests (alone and with all the addons), the lines not covered, the dependencies and who uses the addon.
+  coverage up, findings gone). A link opens the line of the addon, or the section. "The previous report" is the last
+  one where something changed: a report made again without any change (`jsa mutation`, `jsa structure` without `-c`)
+  keeps saying the same.
+- **Security review**, folded: one line per rule (see below). Also folded when you have them: the tests of the
+  standard modules, the database (`-d`).
+- **A table of the addons**, sortable and filterable (by status, needing Odoo enterprise, with changes no test
+  notices or security findings to review): coverage per module (its change since the previous report) then whole,
+  the mutation scores once `jsa mutation` measured the addon, one column for the tests (passed, or how many failed
+  and how many of them since the previous report, the whole run when it differs), lines of code, enterprise
+  dependencies, security findings to review (+ the new ones). A new addon is tagged. A click on a line shows
+  everything about the addon: the failed tests (alone and with all the addons), the lines not covered, its mutation
+  testing and its security findings (below), the Odoo enterprise modules it needs (directly, or through another
+  custom addon), its dependencies and who uses it.
 
 ![Table of the addons](images/report_table.png)
 
@@ -195,7 +200,7 @@ it holds and what changed: a click opens one), then the table of the addons and 
 
 ![Dependency graph](images/report_graph.png)
 
-- **Trends**, commit after commit, one chart under the other: coverage and lines of code open, the others folded
+- **Trends**, at the end, commit after commit, one chart under the other: coverage and lines of code open, the others folded
   (tests, failed tests, security findings to review, addons not installable, addons without tests, addons, enterprise
   dependencies, your own measures), each titled with its last value. Coverage, failed tests and addons not
   installable have two lines: per module, and whole (dashed). Each chart is zoomed on its values (coverage going from
@@ -266,10 +271,12 @@ pitfalls of Odoo's security documentation:
 | | HTML not escaped: `Markup()` around a built string, `t-raw`, an `Html` field with `sanitize=False` |
 | | `eval()` or `exec()` |
 
-In the page, each rule is a line that unfolds: its line says how many findings it has to review and what changed
-since the previous report (`+2 new`, `−1 gone`; the section's title gives the totals); unfolded, it shows what it
-looks for and what it leaves out (the same text as in the code: `jsa/structure/security.py`, one function per rule),
-then its findings, the new ones first. A rule you do not want can be switched off in `config.toml`:
+In the page, the section has one line per rule: how many findings it has to review and what changed since the
+previous report (`+2 new`, `−1 gone`; the section's title gives the totals), how many are reviewed, and the addons
+holding them. A click on a rule shows what it looks for and what it leaves out (the same text as in the code:
+`jsa/structure/security.py`, one function per rule); a click on an addon opens its line of the table, where its
+findings are, by rule, the new ones first (each with a link back to what its rule looks for). A rule you do not want
+can be switched off in `config.toml`:
 ```toml
 [security]
 skip = ["csrf_off", "company_rule"]   # the keys of the rules (each fold gives its key); ["*"] = no review at all
@@ -284,7 +291,7 @@ them into `reviewed.toml`, next to `config.toml` (yours: ignored by git), and sa
 id = "2703320406"  # sudo() in a method callable over RPC | my_addon/models/sale.py | Sale.action_confirm
 reason = "only managers reach it: the method checks the group"
 ```
-It then leaves the list (it is shown folded under "Reviewed" in its rule, with its reason) and the chart. Its id stays the same
+It then leaves the list (it is shown folded under "Reviewed" in the line of its addon, with its reason) and the chart. Its id stays the same
 when lines move, and changes when its code changes (to look at again). The lines of `reviewed.toml` whose finding is
 gone are pointed out; a line without a reason stops the command. The chart "Security findings to review" counts, for
 each run, the findings not reviewed in today's `reviewed.toml`: reviewing one lowers the whole curve. Like your
@@ -389,7 +396,7 @@ measured) or `--addons all`, or with the report: `jsa structure -c --mutation me
 one report).
 - Out of date: a result is shown only on the code it was measured on (the addon and the custom addons it depends on,
   like the coverage). When that code changed (another branch, a commit), the report shows no score for it and says
-  it is out of date; the result is kept, and shown again once measured again or when the code is back (the branch it
+  it is out of date (in its Mutation column and its line); the result is kept, and shown again once measured again or when the code is back (the branch it
   was measured on).
 - How long: Odoo is loaded once, then each mutant runs in a copy of it (fork), with only the tests that reach it, on
   several workers (`-w`, each an Odoo with its own database). Measured: 2 minutes for an addon of 800 lines, 3 when
@@ -412,15 +419,17 @@ one report).
   (`[[mutation]]`, like the security review): it is shown folded. Its id stays the same when lines move or the code
   is reformatted; it changes when the code of the change itself, its method or its file changes (then it is listed
   again, to review). A line that matches no change the tests miss anymore (its code changed or was removed, or a
-  test notices it now) is pointed out at the end of the section: it can go.
-- In the report: a fold per addon with its two scores, of the changes reached (the share of the changes its tests
-  run that a test noticed: how well they check what they run) and of all its changes (those in code no test runs count
-  as not noticed: what other tools call the mutation score); the changes not noticed, by function, those new since its
-  previous `jsa mutation` first and tagged; both scores run after run. The table shows both too. "Not reached by any
-  test" is the coverage's job. On top of the section: the formulas of the two scores, and, folded, "How the changes
-  are made": every rule (what becomes what, with an example) and what is left alone, taken from the code itself.
+  test notices it now) is pointed out at the end of "Needs attention": it can go.
+- In the report, in the line of the addon (no section of its own): its two scores, of the changes reached (the share
+  of the changes its tests run that a test noticed: how well they check what they run) and of all its changes (those
+  in code no test runs count as not noticed: what other tools call the mutation score); the changes not noticed, by
+  function, those new since its previous `jsa mutation` first and tagged (also in "Needs attention"); both scores run
+  after run. The table's Mutation column shows both too, and its filter lists the addons with changes to review. "Not
+  reached by any test" is the coverage's job. "How the scores are computed", next to the scores, opens the formulas
+  and, folded, "How the changes are made": every rule (what becomes what, with an example) and what is left alone,
+  taken from the code itself.
 
-![Mutation testing](images/report_mutation.png)
+![The line of an addon: its tests, mutation testing, security findings](images/report_mutation.png)
 
 - Files: `codebase_analysis/mutation/<addon>.json` (the results), `<addon>_odoo.log` (installing), `<addon>_tests.log`
   (the tests of the workers).

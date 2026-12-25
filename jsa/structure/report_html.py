@@ -1,8 +1,11 @@
 """The codebase report page: one self-contained HTML file (no network, no external library).
 
-Sections: totals, what needs attention, then folded the trend of the commits recorded by jsa backfill, the security
-review (security.py), mutation testing, the dependencies on Odoo enterprise, the tests of the standard modules; then
-one sortable table of the addons (details on click) and the dependency graph (with or without standard modules).
+Sections (the user's layout, 2026-12-25: one place per question): totals, what needs attention (open), then folded
+the security review by rule (security.py), the tests of the standard modules, the database; then one sortable table
+of the addons whose line holds everything about it (tests, uncovered lines, the changes of jsa mutation no test
+notices, its security findings, its enterprise modules, its dependencies), the dependency graph (with or without
+standard modules) and the trend of the commits recorded by jsa backfill. How the mutation scores are computed: a
+pop-up (one for the page), opened from the line of any measured addon.
 Coverage is a continuous color from red (0%) to green (100%). States use a symbol + a label, never the color alone.
 Its styles and scripts are in static/ (report.css, report.js, graph.css; database.css, database.js for jsa structure
 -d), read once into CSS, JS, GRAPH_CSS, DB_CSS, DB_JS and written into the page as they are.
@@ -138,12 +141,14 @@ def _delta(new, old, unit: str = "", decimals: int = 0, compared: str = "the pre
     return f'<span title="Compared with {E(compared)}">{text}</span>'
 
 
-def _tiles(summary: dict, old: Optional[dict], earlier: list[dict] = ()) -> str:
+def _tiles(summary: dict, old: Optional[dict], earlier: list[dict] = (), enterprise_modules: list[str] = ()) -> str:
     """`old`: the summary of the previous report, for what does not depend on the tests (addons, lines of code).
     `earlier`: the runs before this one, for the measures (none when this report did not measure anything): each is
     compared with the most recent recorded commit (jsa backfill) that has it.
     Each tile: a label, the value (per module), at most two short lines (the change since the last run, the value
-    whole: all the addons installed and tested together)."""
+    whole: all the addons installed and tested together). `enterprise_modules`: the Odoo enterprise modules the
+    addons depend on directly (every one they need: one needed through another addon is that addon's direct one),
+    named in their tile (the user, 2026-12-25: the section listing them was removed)."""
     old = old or {}
     last = lambda key: next((r[key] for r in reversed(earlier) if r.get(key) is not None), None)
     measure = lambda key, unit="", decimals=0, short=False: _delta(summary.get(key), last(key), unit, decimals,
@@ -156,6 +161,11 @@ def _tiles(summary: dict, old: Optional[dict], earlier: list[dict] = ()) -> str:
     coverage = f"{summary['coverage']:.0f}%" if summary['coverage'] is not None else "–"
     passed = summary['tests'] - summary['failed']
     enterprise = summary.get('enterprise')
+    named = ", ".join(enterprise_modules)
+    need = ((f"addons using {named}" if len(named) <= 40 else f"addons using {plural(len(enterprise_modules), 'module')}")
+            if enterprise_modules else "addons using it directly")
+    ent_tip = ("Addons depending directly on an Odoo enterprise module (the others needing one through them say so in "
+               "their line of the table)" + (f". The modules: {named}" if named else ""))
     tiles = [
         ("Addons", f"{summary['addons']}", [report_delta('addons')]),
         ("Lines of code", f"{summary['loc']:,}", [report_delta('loc'), "excl. tests, po, migrations"]),
@@ -168,7 +178,8 @@ def _tiles(summary: dict, old: Optional[dict], earlier: list[dict] = ()) -> str:
         ("Not installable", f"{summary['not_installable']}", [measure('not_installable'), whole('not_installable_whole', "{}")],
          "Per module (alone with its dependencies); whole: with all the addons"),
         ("Enterprise dependencies", "–" if enterprise is None else f"{enterprise}",
-         ["no enterprise folder in config.toml"] if enterprise is None else [report_delta('enterprise'), "addons using it directly"]),
+         ["no enterprise folder in config.toml"] if enterprise is None else [report_delta('enterprise'), need],
+         *(() if enterprise is None else (ent_tip,))),
     ]
     return '<div class="tiles">' + "".join(
         f'<div class="tile"{f" title={chr(34)}{E(tip[0])}{chr(34)}" if tip else ""}><div class="label">{label}</div>'
@@ -177,19 +188,28 @@ def _tiles(summary: dict, old: Optional[dict], earlier: list[dict] = ()) -> str:
 
 
 def _part(key: str, title: str, summary: str, body: str, is_open: bool = False) -> str:
-    """A section of the page that folds (the user, 2026-11-26: what needs attention on top, then the detailed
-    sections, each folded with a summary of its content; the table and the graph stay open). A link to #key opens it."""
+    """A section of the page that folds, with a summary of its content (the security review, the tests of the
+    standard modules, the database). A link to #key opens it."""
     return (f'<details class="part" id="{key}"{" open" if is_open else ""}><summary><h2>{E(title)}</h2>'
             f'<span class="psum">{summary}</span></summary><div class="pbody">{body}</div></details>')
 
 
+def _section(key: str, title: str, summary: str, body: str) -> str:
+    """A section that does not fold, with a summary of its content next to its title (Needs attention, the trend:
+    the user, 2026-12-25)."""
+    return (f'<section id="{key}"><div class="shead"><h2>{E(title)}</h2><span class="psum">{summary}</span></div>'
+            f'<div class="sbody">{body}</div></section>')
+
+
 def _attention(state: dict, summary: dict, old_summary: Optional[dict], diff: Optional[dict], since: Optional[str],
                standard: Optional[dict] = None, findings: tuple = ({}, 0), survivors: Optional[dict] = None,
-               scan: Optional[dict] = None) -> str:
-    """Needs attention, on top and open: what got worse since the report compared with (tagged new, first), then
-    what is still wrong, and what got better in one line. `findings`: ({rule title: count} of the security findings
-    new since then and not reviewed, how many are gone); `survivors`: {addon: count} of the changes no test notices,
-    new since the previous 'jsa mutation' of that addon and not reviewed. The sections below and the table say more."""
+               scan: Optional[dict] = None, stale_changes: list[str] = ()) -> str:
+    """Needs attention, on top, open, not folding: what got worse since the report compared with (tagged new,
+    first), then what is still wrong, and what got better in one line. `findings`: ({rule title: count} of the
+    security findings new since then and not reviewed, how many are gone); `survivors`: {addon: count} of the changes
+    no test notices, new since the previous 'jsa mutation' of that addon and not reviewed (links to the line of the
+    addon in the table, where they are). `stale_changes`: the [[mutation]] ids of reviewed.toml matching no change the
+    tests miss anymore (they can go)."""
     diff, new = diff or {}, '<span class="tag">new</span>'
     names = lambda tests, fresh=(): ", ".join(f"{new if t in fresh else ''}<code>{E(t)}</code>" for t in tests)
     newly, newly_whole = dict(diff.get('newly_failing', [])), dict(diff.get('newly_failing_whole', []))
@@ -225,8 +245,9 @@ def _attention(state: dict, summary: dict, old_summary: Optional[dict], diff: Op
         items.append((True, f'<span class="st serious"><b>⚠</b>Security review</span> {new}<a href="#security">{plural(sum(fresh_findings.values()), "new security finding")} to '
                             'review</a>: ' + ", ".join(f"{E(title)} ({n})" for title, n in fresh_findings.items())))
     if survivors:
-        items.append((True, f'<span class="st serious"><b>⚠</b>Mutation testing</span> {new}<a href="#mutation">{plural(sum(survivors.values()), "new change")} no test notices</a>: '
-                            + ", ".join(f"{E(addon)} ({n})" for addon, n in sorted(survivors.items()))))
+        items.append((True, f'<span class="st serious"><b>⚠</b>Mutation testing</span> {new}{plural(sum(survivors.values()), "new change")} no test notices: '
+                            + ", ".join(f'<a href="#addon-{E(addon)}-mutation">{E(addon)}</a> ({n})'
+                                        for addon, n in sorted(survivors.items()))))
     if scan and (made := [i for i in scan['items'] if i.get('new')]):
         items.append((True, f'<span class="st serious"><b>⚠</b>Database</span> {new}<a href="#dbonly">{plural(len(made), "new thing")} '
                             f'not in the code</a> in {E(scan["db"])} since its previous scan: '
@@ -259,8 +280,13 @@ def _attention(state: dict, summary: dict, old_summary: Optional[dict], diff: Op
             '<p class="meta" style="margin:0">Nothing needs attention.</p>')
     if better:
         body += f'<p class="meta" style="margin:10px 0 0"><span class="pos">Better</span> {when}: {"; ".join(better)}.</p>'
-    return _part('attention', 'Needs attention', (" · ".join(told) or "nothing") + (f" ({when})" if when else ""),
-                 body, is_open=True)
+    if stale_changes:  # the user's request 2026-12-06, like the security review; here since the mutation section left
+        one = len(stale_changes) == 1
+        body += (f'<p class="meta" style="margin:6px 0 0">{plural(len(stale_changes), "<code>[[mutation]]</code> line")} of '
+                 f'<code>reviewed.toml</code> {"matches" if one else "match"} no change the tests miss anymore (the code '
+                 f'changed or was removed, or a test notices it now), {"it" if one else "they"} can go: '
+                 + ", ".join(f"<code>{E(i)}</code>" for i in stale_changes) + '</p>')
+    return _section('attention', 'Needs attention', (" · ".join(told) or "nothing") + (f" ({when})" if when else ""), body)
 
 
 def _standard(standard: Optional[dict]) -> str:
@@ -280,30 +306,11 @@ def _standard(standard: Optional[dict]) -> str:
     return _part('standard', 'Tests of the standard modules', summary, body)
 
 
-def _enterprise(enterprise: dict[str, dict[str, list[str]]], added: Optional[dict] = None) -> str:
-    """Which Odoo enterprise modules the custom addons need: the work to do to run on the community edition.
-    `added`: {addon: the enterprise modules it depends on directly since the report compared with}."""
-    if not enterprise:
-        return ""
-    added = added or {}
-    direct, indirect = {}, {}
-    for addon, modules in enterprise.items():
-        for module, via in modules.items():
-            (indirect if via else direct).setdefault(module, []).append(addon)
-    tag = lambda addon, module: '<span class="tag">new</span>' if module in added.get(addon, []) else ''
-    rows = "".join(
-        f'<tr><td><span class="st ent"><b>◆</b>{E(module)}</span></td>'
-        f'<td>{", ".join(tag(addon, module) + E(addon) for addon in sorted(direct[module]))}</td>'
-        f'<td>{E(", ".join(sorted(indirect.get(module, [])))) or "–"}</td></tr>' for module in sorted(direct))
-    count = sum(len(modules) for modules in added.values())
-    summary = f"{plural(len(direct), 'module')}, {plural(len(enterprise), 'addon')}" + (f' (<span class="neg">+{count} new</span>)' if count else "")
-    return _part('enterprise', 'Dependencies on Odoo enterprise', summary,
-                 '<p class="meta" style="margin:0 0 8px">⚠ These addons would not work on the community edition of Odoo.</p>'
-                 '<table class="plain"><thead><tr><th>Enterprise module</th><th>Custom addons depending on it</th>'
-                 f'<th>Addons needing it through another custom addon</th></tr></thead><tbody>{rows}</tbody></table>')
-
-
-def _detail(name: str, entry: dict, state: dict, used_by: list[str], enterprise: dict[str, list[str]]) -> str:
+def _detail(name: str, entry: dict, state: dict, used_by: list[str], enterprise: dict[str, list[str]],
+            tools: str = "") -> str:
+    """Everything about an addon, in its line of the table (the user, 2026-12-25: not spread over several sections):
+    why it is not installable, its failed tests, the lines its tests do not cover, `tools` (its parts 'Mutation
+    testing' and 'Security review'), the Odoo enterprise modules it needs, its dependencies."""
     parts = []
     if entry.get('note'):
         parts.append(f"<h3>Why it is not installable</h3>{E(entry['note'])}")
@@ -320,6 +327,7 @@ def _detail(name: str, entry: dict, state: dict, used_by: list[str], enterprise:
     if entry.get('files'):
         parts.append("<h3>Lines not covered by tests</h3><ul>" + "".join(
             f"<li><code>{E(f)}</code>: {E(lines)}</li>" for f, lines in sorted(entry['files'].items())) + "</ul>")
+    parts.append(tools)
     if enterprise:
         parts.append("<h3>Odoo enterprise modules it needs</h3>" + ", ".join(
             f"{E(module)} ({'direct' if not via else 'through ' + E(', '.join(via))})" for module, via in enterprise.items()))
@@ -331,21 +339,28 @@ def _detail(name: str, entry: dict, state: dict, used_by: list[str], enterprise:
 
 
 def _table(state: dict, enterprise: dict, reviewed: Optional[dict] = None, mutation: Optional[dict] = None,
-           diff: Optional[dict] = None, security_before: Optional[dict] = None) -> str:
+           diff: Optional[dict] = None, security_before: Optional[dict] = None, reviewed_changes: Optional[dict] = None,
+           outdated: Optional[dict] = None) -> str:
     """The addons, not folded (the user, 2026-11-26: Status, Tests and Failed in one column, Mutation next to Coverage,
-    no Used by column). What changed since the report compared with: a new addon tagged, its coverage +/-, the tests
-    failing since, the security findings new since."""
+    no Used by column); a click on a line shows everything about the addon (`_detail`). What changed since the report
+    compared with: a new addon tagged, its coverage +/-, the tests failing since, the security findings new since.
+    `mutation`: the results of jsa mutation on today's code, `outdated` those of addons whose code changed since,
+    `reviewed_changes` the [[mutation]] ids of reviewed.toml. Each line is `#addon-<name>` (its parts
+    `#addon-<name>-mutation`, `-security`): a link to it opens it."""
     diff, reviewed = diff or {}, reviewed or {}
+    mutation, outdated, reviewed_changes = mutation or {}, outdated or {}, reviewed_changes or {}
     used_by = {name: sorted(n for n, e in state.items() if name in e.get('depends', [])) for name in state}
     open_ = lambda e: [f for f in e.get('security') or [] if f['id'] not in reviewed]
     to_review = {name: len(open_(e)) for name, e in state.items()}
     fresh = {name: sum(1 for f in open_(e) if security_before is not None and f['id'] not in security_before)
              for name, e in state.items()}
-    scores = {name: (mutation_score(result), mutation_score_all(result)) for name, result in (mutation or {}).items()}
+    scores = {name: (mutation_score(result), mutation_score_all(result)) for name, result in mutation.items()}
+    survivors = {name: sum(1 for m in result.get('mutants', []) if m.get('status') == 'survived'
+                           and m['id'] not in reviewed_changes) for name, result in mutation.items()}
     coverage_change = {name: change for name, _, change, *_ in diff.get('metrics_changed', []) if change}
     newly = {name: len(tests) for name, tests in diff.get('newly_failing', [])}
     columns = ([("name", "Addon", ""), ("coverage", "Coverage", "tight")]
-               + ([("mutation", "Mutation", "tight")] if mutation else [])
+               + ([("mutation", "Mutation", "tight")] if mutation or outdated else [])
                + [("tests", "Tests", "tight"), ("loc", "Lines of code", "num"), ("ent", "Enterprise", "num"),
                   ("security", "Security", "num")])
     head = "".join(f'<th data-key="{key}" class="{css}">{label}</th>' for key, label, css in columns)
@@ -356,28 +371,41 @@ def _table(state: dict, enterprise: dict, reviewed: Optional[dict] = None, mutat
         failed = len(entry.get('failed') or [])
         ent = enterprise.get(name, {})
         reached, everything = scores.get(name, (None, None))
-        mutation_cell = (f'<td class="tight" title="Changes of its code noticed by the tests (jsa mutation): of those its '
-                         f'tests reach, and of all">{"" if reached is None else f"{reached}%"}'
-                         + (f'<span class="whole">{everything}% of all</span>' if everything is not None else "")
-                         + '</td>') if mutation else ""
+        if name in outdated:
+            mutation_cell = ('<td class="tight" title="Its code changed since jsa mutation measured it: no score until '
+                             'measured again"><span class="whole">out of date</span></td>')
+        elif mutation or outdated:
+            mutation_cell = (f'<td class="tight" title="Changes of its code noticed by the tests (jsa mutation): of those '
+                             f'its tests reach, and of all">{"" if reached is None else f"{reached}%"}'
+                             + (f'<span class="whole">{everything}% of all</span>' if everything is not None else "")
+                             + '</td>')
+        else:
+            mutation_cell = ""
         security_cell = (f'{to_review[name] or ""}' + (f' <span class="neg" title="New since the report compared with">'
                                                        f'+{fresh[name]}</span>' if fresh[name] else ''))
         new_tag = '<span class="tag">new</span>' if name in diff.get('added', []) else ''
+        tools = (_addon_mutation(name, mutation.get(name), reviewed_changes, name in outdated)
+                 + _addon_security(name, entry.get('security'), reviewed, security_before))
         bodies.append(
-            f'<tbody class="addon" data-name="{E(name.lower())}" data-status="{state_name}" data-coverage="{coverage}" '
-            f'data-mutation="{-1 if reached is None else reached}" data-tests="{STATUS_RANK[state_name] * 10000 - failed}" '
+            f'<tbody class="addon" id="addon-{E(name)}" data-name="{E(name.lower())}" data-status="{state_name}" '
+            f'data-coverage="{coverage}" data-mutation="{-1 if reached is None else reached}" '
+            f'data-survivors="{survivors.get(name, 0)}" data-tests="{STATUS_RANK[state_name] * 10000 - failed}" '
             f'data-loc="{entry.get("loc", 0)}" data-ent="{len(ent)}" data-security="{to_review[name]}">'
             f'<tr><td class="name">{new_tag}{E(name)}</td><td class="tight">{_coverage_html(entry, coverage_change.get(name))}</td>'
             f'{mutation_cell}<td class="tight">{_tests_html(entry, newly.get(name, 0))}</td><td class="num">{entry.get("loc", 0):,}</td>'
             f'<td class="num" title="{E(", ".join(ent))}">{len(ent) or ""}</td>'
             f'<td class="num" title="Security findings to review">{security_cell}</td></tr>'
-            f'<tr class="detail"><td colspan="{len(columns)}">{_detail(name, entry, state, used_by[name], ent)}</td></tr></tbody>')
+            f'<tr class="detail"><td colspan="{len(columns)}">{_detail(name, entry, state, used_by[name], ent, tools)}</td></tr></tbody>')
     options = "".join(f'<option value="{name}">{label}</option>' for name, (label, _, _) in STATUS.items())
     options += '<option value="enterprise">Needs Odoo enterprise</option>'
+    if mutation:
+        options += '<option value="survivors">Changes no test notices to review</option>'
+    if any('security' in e for e in state.values()):
+        options += '<option value="security">Security findings to review</option>'
     return (f'<section><h2>Addons ({len(state)})</h2><div class="controls">'
             '<input type="search" id="search" placeholder="Filter by name" aria-label="Filter addons by name">'
-            f'<select id="only" aria-label="Filter by status"><option value="">All statuses</option>{options}</select>'
-            '<span class="meta" style="margin:0">Click a row for the details, a column title to sort.</span></div>'
+            f'<select id="only" aria-label="Filter the addons"><option value="">All addons</option>{options}</select>'
+            '<span class="meta" style="margin:0">Click a line for everything about the addon, a column title to sort.</span></div>'
             f'<table id="addons"><thead><tr>{head}</tr></thead>{"".join(bodies)}</table></section>')
 
 
@@ -388,54 +416,42 @@ def _change(new: int, gone: int) -> str:
 
 
 def _security(state: dict, reviewed: dict, before: Optional[dict], off=()) -> str:
-    """The security review, one fold per rule: in its summary, how many findings to review and the change since the
-    previous report (+ new, − gone); inside, what it looks for (the docstring of its function), its findings (the new
-    ones first), those reviewed (folded, with their reason). Then the stale lines of reviewed.toml and the rules
-    switched off in config.toml. `before`: {id: rule} of the previous report, None if it had no security review."""
+    """The security review, folded: one line per rule (what it looks for when clicked; how many findings to review
+    and the change since the previous report, + new, − gone; how many reviewed; the addons holding them, a click opens
+    the line of the addon, where its findings are: `_addon_security`), then the stale lines of reviewed.toml and the
+    rules switched off in config.toml. `before`: {id: rule} of the previous report, None if it had no security review."""
     if not any('security' in e for e in state.values()):
         return ""
     findings = [f for e in state.values() for f in e.get('security') or []]
     current = {f['id'] for f in findings}
     is_new = lambda f: before is not None and f['id'] not in before
-    place = lambda f: (f['addon'], f['file'], f['line'])
     stale = sorted(reviewed.keys() - current)
-
-    def item(f: dict, reason: Optional[str] = None) -> str:
-        where = f" · {E(f['where'])}" if f.get('where') else ""
-        end = (f'<div class="why">Reviewed: {E(reason)}</div>' if reason is not None else
-               f'<button class="copy" data-copy="{E(security.review_entry(f))}">Copy for reviewed.toml</button>')
-        tag = '<span class="tag">new</span>' if reason is None and is_new(f) else ""
-        return (f'<li class="finding">{tag}<strong>{E(f["addon"])}</strong> · <code>{E(f["file"])}:{f["line"]}</code>'
-                f'{where}<div class="why">{E(f["why"])}</div><pre>{E(f["code"])}</pre>{end}</li>')
-
-    folds, total, total_new, total_gone, total_done = [], 0, 0, 0, 0
+    link = lambda addon, n: f'<span class="nw"><a href="#addon-{E(addon)}-security">{E(addon)}</a> {n}</span>'
+    rows, total, total_new, total_gone, total_done = [], 0, 0, 0, 0
     for r in security.RULES:
         if r.key in off:
             continue
         mine = [f for f in findings if f['rule'] == r.key]
-        to_review = sorted((f for f in mine if f['id'] not in reviewed), key=lambda f: (not is_new(f), *place(f)))
-        done = sorted((f for f in mine if f['id'] in reviewed), key=place)
+        to_review = [f for f in mine if f['id'] not in reviewed]
+        done = len(mine) - len(to_review)
         new = sum(1 for f in to_review if is_new(f))
         gone = sum(1 for i, rule in (before or {}).items() if rule == r.key and i not in current and i not in reviewed)
-        total, total_new, total_gone = total + len(to_review), total_new + new, total_gone + gone
-        total_done += len(done)
+        total, total_new, total_gone, total_done = total + len(to_review), total_new + new, total_gone + gone, total_done + done
         change = _change(new, gone)
-        count = ((f"{len(to_review)} to review" if to_review else "nothing to review") + (f" ({change})" if change else "")
-                 + (f" · {len(done)} reviewed" if done else ""))
-        body = ("".join(f"<p>{E(' '.join(p.split()))}</p>" for p in r.text.split("\n\n"))
-                + f'<p class="meta">Its key: <code>{r.key}</code>. To switch it off, in config.toml: '
-                  f'<code>[security] skip = ["{r.key}"]</code></p>')
-        if to_review:
-            body += f'<ul class="findings">{"".join(item(f) for f in to_review)}</ul>'
-        if done:
-            body += (f'<details class="reviewed"><summary>Reviewed ({len(done)})</summary><ul class="findings">'
-                     + "".join(item(f, reviewed[f['id']]) for f in done) + '</ul></details>')
-        folds.append(f'<details class="rule" data-rule="{r.key}"><summary><span class="rname">{E(r.title)}</span>'
-                     f'<span class="rkind">{E(r.kind)}</span><span class="rcount">{count}</span></summary>{body}</details>')
+        doc = ("".join(f"<p>{E(' '.join(p.split()))}</p>" for p in r.text.split("\n\n"))
+               + f'<p class="meta">Its key: <code>{r.key}</code>. To switch it off, in config.toml: '
+                 f'<code>[security] skip = ["{r.key}"]</code></p>')
+        where = sorted(Counter(f['addon'] for f in to_review).items())
+        rows.append(f'<tr data-rule="{r.key}"{"" if to_review else " class=quiet"}><td><details class="rdoc" id="rule-{r.key}">'
+                    f'<summary><strong>{E(r.title)}</strong> <span class="rkind">{E(r.kind)}</span></summary>{doc}</details></td>'
+                    f'<td class="num">{len(to_review) or "–"}{f" ({change})" if change else ""}</td>'
+                    f'<td class="num">{done or ""}</td><td>{", ".join(link(a, n) for a, n in where)}</td></tr>')
     body = ('<p class="meta" style="margin:0 0 10px">Places of your code to look at, found by reading the files: not '
-            'proof of a flaw. Click a rule for what it looks for, what it leaves out, and its findings. When a finding '
-            'is fine, copy its lines into <code>reviewed.toml</code> (next to <code>config.toml</code>) and say why in '
-            '<code>reason</code>: it leaves the list and the chart.</p>' + "".join(folds))
+            'proof of a flaw. Click a rule for what it looks for and what it leaves out, an addon for its findings (in '
+            'its line of the table). When a finding is fine, copy its lines into <code>reviewed.toml</code> (next to '
+            '<code>config.toml</code>; the button is under the finding) and say why in <code>reason</code>: it leaves '
+            'the list and the chart.</p><table class="plain rules"><thead><tr><th>Rule</th><th class="num">To review</th>'
+            f'<th class="num">Reviewed</th><th>In the addons</th></tr></thead><tbody>{"".join(rows)}</tbody></table>')
     if stale:
         one = len(stale) == 1
         body += (f'<p class="meta">{plural(len(stale), "line")} of <code>reviewed.toml</code> {"matches" if one else "match"} '
@@ -446,6 +462,40 @@ def _security(state: dict, reviewed: dict, before: Optional[dict], off=()) -> st
     change = _change(total_new, total_gone)
     return _part('security', 'Security review', (f"{total} to review" if total else "nothing to review")
                  + (f" ({change})" if change else "") + (f" · {total_done} reviewed" if total_done else ""), body)
+
+
+def _addon_security(name: str, findings: Optional[list], reviewed: dict, before: Optional[dict]) -> str:
+    """The part 'Security review' of an addon's line: its findings by rule (the new ones first, tagged), each with
+    the lines to copy into reviewed.toml, a link to what its rule looks for (in the section Security review); those
+    reviewed folded with their reason. Nothing when the review did not run (None) or found nothing."""
+    if not findings:
+        return ""
+    is_new = lambda f: before is not None and f['id'] not in before
+    place = lambda f: (f['file'], f['line'])
+
+    def item(f: dict, reason: Optional[str] = None) -> str:
+        where = f" · {E(f['where'])}" if f.get('where') else ""
+        end = (f'<div class="why">Reviewed: {E(reason)}</div>' if reason is not None else
+               f'<button class="copy" data-copy="{E(security.review_entry(f))}">Copy for reviewed.toml</button>')
+        tag = '<span class="tag">new</span>' if reason is None and is_new(f) else ""
+        return (f'<li class="finding">{tag}<code>{E(f["file"])}:{f["line"]}</code>{where}<div class="why">{E(f["why"])}</div>'
+                f'<pre>{E(f["code"])}</pre>{end}</li>')
+
+    groups, total, total_new = [], 0, 0
+    for r in security.RULES:
+        mine = sorted((f for f in findings if f['rule'] == r.key and f['id'] not in reviewed),
+                      key=lambda f: (not is_new(f), *place(f)))
+        if mine:
+            total, total_new = total + len(mine), total_new + sum(1 for f in mine if is_new(f))
+            groups.append(f'<p class="rulename">{E(r.title)} · <a href="#rule-{r.key}">what it looks for</a></p>'
+                          f'<ul class="findings">{"".join(item(f) for f in mine)}</ul>')
+    done = sorted((f for f in findings if f['id'] in reviewed), key=place)
+    if done:
+        groups.append(f'<details class="reviewed"><summary>Reviewed ({len(done)})</summary><ul class="findings">'
+                      + "".join(item(f, reviewed[f['id']]) for f in done) + '</ul></details>')
+    note = ((f"{total} to review" if total else "nothing to review")
+            + (f' (<span class="neg">+{total_new} new</span>)' if total_new else "") + (f" · {len(done)} reviewed" if done else ""))
+    return f'<h3 id="addon-{E(name)}-security">Security review <span class="hnote">{note}</span></h3>' + "".join(groups)
 
 
 REMOVALS = mutants.REMOVALS
@@ -490,91 +540,81 @@ def mutation_entry(addon: str, mutant: dict) -> str:
             f"{mutant['op']}\nreason = \"\"\n")
 
 
-def _mutation(results: dict, reviewed: dict, outdated: Optional[dict] = None) -> str:
-    """What 'jsa mutation' found, one fold per addon: its two scores (of the changes its tests reach, of all its
-    changes), the changes no test noticed as sentences (those new since its previous run first, tagged), those
-    reviewed folded, its scores run after run. `outdated`: the results of addons whose code changed since (the user,
-    2026-12-06: kept, not shown, said)."""
-    outdated = outdated or {}
-    if not results and not outdated:
+def _addon_mutation(name: str, result: Optional[dict], reviewed: dict, outdated: bool = False) -> str:
+    """The part 'Mutation testing' of an addon's line (the user, 2026-12-25: the section of jsa mutation removed):
+    its two scores (of the changes its tests reach, of all its changes), the changes no test notices as sentences
+    (those new since its previous run first, tagged) with the lines to copy into reviewed.toml, those reviewed folded,
+    its scores run after run; how the scores are computed: a pop-up (`_how_dialog`, one for the page). An out-of-date
+    result (its code changed since: the user, 2026-12-06, kept, not shown) is said. Nothing when jsa mutation never
+    measured the addon."""
+    how = '<button type="button" class="linky" data-dialog="how-mutation">how the scores are computed</button>'
+    head = lambda note: f'<h3 id="addon-{E(name)}-mutation">Mutation testing <span class="hnote">{note} · {how}</span></h3>'
+    if outdated:
+        return head("out of date") + (
+            '<p class="meta" style="margin:0">Its code changed since <code>jsa mutation</code> measured it: its result is '
+            f'kept, not shown, shown again once measured again (<code>jsa mutation {E(name)}</code>) or when the code is '
+            'back (the branch it was measured on).</p>')
+    if result is None:
         return ""
-    folds, total, total_new = [], 0, 0
+    counts = mutation_counts(result)
+    survivors = sorted((m for m in result.get('mutants', []) if m.get('status') == 'survived'),
+                       key=lambda m: (not m.get('new'), m['file'], m['line']))
+    to_review = [m for m in survivors if m['id'] not in reviewed]
+    done = [m for m in survivors if m['id'] in reviewed]
+    when = E(str(result.get('date', ''))[:16].replace('T', ' '))
+    notes = []
+    if result.get('browser_tests'):
+        notes.append(f"{plural(result['browser_tests'], 'browser test')} (tours) not run: what only they check counts as not "
+                     "noticed")
+    if result.get('left_out'):
+        notes.append("left out, failing or flaky without any change: " + ", ".join(f"<code>{E(t)}</code>"
+                                                                                   for t in result['left_out']))
+
+    def item(m: dict, reason: Optional[str] = None) -> str:
+        end = (f'<div class="why">Reviewed: {E(reason)}</div>' if reason is not None else
+               f'<button class="copy" data-copy="{E(mutation_entry(name, m))}">Copy for reviewed.toml</button>')
+        again = ' · checked by a real install (its code also runs while installing)' if m.get('checked') else ''
+        tag = '<span class="tag">new</span>' if m.get('new') and reason is None else ''
+        return (f'<li class="finding">{tag}<strong>{E(m["function"])}</strong> · <code>{E(m["file"])}:{m["line"]}</code>'
+                f'{again}<div>{_change_html(m)}</div>{end}</li>')
+
+    body = (f'<p class="meta" style="margin:0 0 6px">{plural(counts["killed"], "change")} noticed by the tests, '
+            f'{counts["survived"]} not noticed, {counts["not reached"]} not reached by any test (the coverage shows '
+            f'those) · {plural(result.get("tests", 0), "test")} · measured {when}'
+            + (f' with Odoo {result["odoo"]}' if result.get('odoo') else '')
+            + (f' in {_seconds(result["seconds"])}' if result.get('seconds') else '') + '</p>'
+            + "".join(f'<p class="meta" style="margin:0 0 6px">{note}</p>' for note in notes))
+    body += (f'<ul class="findings">{"".join(item(m) for m in to_review)}</ul>' if to_review else
+             '<p class="meta">Nothing to change in its code: jsa only changes the code inside functions.</p>'
+             if not result.get('mutants') else
+             '<p class="meta">Every change the tests reach is noticed.</p>' if not done else '')
+    if done:
+        body += (f'<details class="reviewed"><summary>Reviewed ({len(done)})</summary><ul class="findings">'
+                 + "".join(item(m, reviewed[m['id']]) for m in done) + '</ul></details>')
+    runs = [(str(r.get('date', ''))[:16].replace('T', ' '),
+             (round(100 * r['killed'] / (r['killed'] + r['survived'])),
+              round(100 * r['killed'] / (r['killed'] + r['survived'] + r.get('not reached', 0)))))
+            for r in result.get('runs', []) if r.get('killed', 0) + r.get('survived', 0)]
+    if len(runs) >= 2:
+        names = ("of the changes reached", "of all the changes")
+        body += ('<p class="meta" style="margin:12px 0 0">Its scores, run after run '
+                 '<span class="lines">' + "".join(f'<span><i{" class=" + chr(34) + "l1" + chr(34) if n else ""}></i>'
+                                                  f'{label}</span>' for n, label in enumerate(names)) + '</span></p>'
+                 + line_chart(f"Scores of {name}", runs, "%", 100, True, names=names))
+    fresh = sum(1 for m in to_review if m.get('new'))
     score = lambda value: "–" if value is None else f"{value}%"
-    for addon, result in sorted(results.items()):
-        counts = mutation_counts(result)
-        survivors = sorted((m for m in result.get('mutants', []) if m.get('status') == 'survived'),
-                           key=lambda m: (not m.get('new'), m['file'], m['line']))
-        to_review = [m for m in survivors if m['id'] not in reviewed]
-        done = [m for m in survivors if m['id'] in reviewed]
-        fresh = sum(1 for m in to_review if m.get('new'))
-        total, total_new = total + len(to_review), total_new + fresh
-        when = E(str(result.get('date', ''))[:16].replace('T', ' '))
-        notes = []
-        if result.get('browser_tests'):
-            notes.append(f"{plural(result['browser_tests'], 'browser test')} (tours) not run: what only they check counts as not "
-                         "noticed")
-        if result.get('left_out'):
-            notes.append("left out, failing or flaky without any change: " + ", ".join(f"<code>{E(t)}</code>"
-                                                                                       for t in result['left_out']))
+    note = ((f"{score(mutation_score(result))} of the changes reached · {score(mutation_score_all(result))} of all · "
+             + (f"{len(to_review)} not noticed" if to_review else "nothing to review")
+             + (f' (<span class="neg">+{fresh} new</span>)' if fresh else "") + (f" · {len(done)} reviewed" if done else ""))
+            if result.get('mutants') else "nothing to change")
+    return head(note) + body
 
-        def item(m: dict, reason: Optional[str] = None) -> str:
-            end = (f'<div class="why">Reviewed: {E(reason)}</div>' if reason is not None else
-                   f'<button class="copy" data-copy="{E(mutation_entry(addon, m))}">Copy for reviewed.toml</button>')
-            again = ' · checked by a real install (its code also runs while installing)' if m.get('checked') else ''
-            tag = '<span class="tag">new</span>' if m.get('new') and reason is None else ''
-            return (f'<li class="finding">{tag}<strong>{E(m["function"])}</strong> · <code>{E(m["file"])}:{m["line"]}</code>'
-                    f'{again}<div>{_change_html(m)}</div>{end}</li>')
 
-        body = (f'<p class="meta" style="margin:0 0 6px">{plural(counts["killed"], "change")} noticed by the tests, '
-                f'{counts["survived"]} not noticed, {counts["not reached"]} not reached by any test (the coverage shows '
-                f'those) · {plural(result.get("tests", 0), "test")} · measured {when}'
-                + (f' with Odoo {result["odoo"]}' if result.get('odoo') else '')
-                + (f' in {_seconds(result["seconds"])}' if result.get('seconds') else '') + '</p>'
-                + "".join(f'<p class="meta" style="margin:0 0 6px">{note}</p>' for note in notes))
-        body += (f'<ul class="findings">{"".join(item(m) for m in to_review)}</ul>' if to_review else
-                 '<p class="meta">Nothing to change in its code: jsa only changes the code inside functions.</p>'
-                 if not result.get('mutants') else
-                 '<p class="meta">Every change the tests reach is noticed.</p>' if not done else '')
-        if done:
-            body += (f'<details class="reviewed"><summary>Reviewed ({len(done)})</summary><ul class="findings">'
-                     + "".join(item(m, reviewed[m['id']]) for m in done) + '</ul></details>')
-        runs = [(str(r.get('date', ''))[:16].replace('T', ' '),
-                 (round(100 * r['killed'] / (r['killed'] + r['survived'])),
-                  round(100 * r['killed'] / (r['killed'] + r['survived'] + r.get('not reached', 0)))))
-                for r in result.get('runs', []) if r.get('killed', 0) + r.get('survived', 0)]
-        if len(runs) >= 2:
-            names = ("of the changes reached", "of all the changes")
-            body += ('<p class="meta" style="margin:12px 0 0">Its scores, run after run '
-                     '<span class="lines">' + "".join(f'<span><i{" class=" + chr(34) + "l1" + chr(34) if n else ""}></i>'
-                                                      f'{name}</span>' for n, name in enumerate(names)) + '</span></p>'
-                     + line_chart(f"Scores of {addon}", runs, "%", 100, True, names=names))
-        count = ((f"{len(to_review)} not noticed" if to_review else "nothing to review" if result.get('mutants')
-                  else "nothing to change")
-                 + (f' (<span class="neg">+{fresh} new</span>)' if fresh else "") + (f" · {len(done)} reviewed" if done else ""))
-        folds.append(f'<details class="rule mutated" data-addon="{E(addon)}"><summary><span class="rname">{E(addon)}</span>'
-                     f'<span class="rkind">{score(mutation_score(result))} of the changes reached · '
-                     f'{score(mutation_score_all(result))} of all</span><span class="rcount">{count}</span></summary>'
-                     f'<div class="mbody">{body}</div></details>')
-    summary = ((f"{plural(total, 'change')} no test notices" if total else "every change the tests reach is noticed")
-               + (f' (<span class="neg">+{total_new} new</span>)' if total_new else "") + f" · {plural(len(results), 'addon')}"
-               if results else "nothing measured on today's code") + (f" · {len(outdated)} out of date" if outdated else "")
-    names = sorted(outdated)
-    late = (f'<p class="meta">Out of date, not shown: {", ".join(f"<code>{E(n)}</code>" for n in names)}: their code '
-            f'changed since <code>jsa mutation</code> measured it. Their results are kept, shown again once measured '
-            f'again (<code>jsa mutation {E(" ".join(names))}</code>) or when the code is back (the branch they were '
-            f'measured on).</p>') if outdated else ""
-    # the [[mutation]] lines of reviewed.toml whose change no test misses anymore (the user's request 2026-12-06, like
-    # the security review): its code changed or was removed (a new id), a test notices it now, its addon not measured
-    missed = {m['id'] for result in [*results.values(), *outdated.values()] for m in result.get('mutants', [])
-              if m.get('status') == 'survived'}
-    stale = sorted(reviewed.keys() - missed)
-    one = len(stale) == 1
-    tail = (f'<p class="meta">{len(stale)} <code>[[mutation]]</code> {"line" if one else "lines"} of <code>reviewed.toml</code> '
-            f'{"matches" if one else "match"} no change the tests miss anymore (the code changed or was removed, or a test '
-            f'notices it now), {"it" if one else "they"} can go: '
-            + ", ".join(f"<code>{E(i)}</code>" for i in stale) + '</p>') if stale else ""
-    return _part('mutation', 'Mutation testing: untested behaviour', summary,
-                 MUTATION_SCORES + _how_mutants() + late + "".join(folds) + tail)
+def _how_dialog() -> str:
+    """How the mutation scores are computed and how the changes are made: one pop-up for the page (the user,
+    2026-12-25: essential, but not worth a section), opened from the line of any addon measured by jsa mutation."""
+    return ('<dialog id="how-mutation"><form method="dialog"><button class="close" aria-label="Close">×</button></form>'
+            '<h2>Mutation testing: how the scores are computed</h2>' + MUTATION_SCORES + _how_mutants() + '</dialog>')
 
 
 # the two scores of an addon (the user, 2026-11-27: their formulas, not what mutation testing is)
@@ -1042,9 +1082,9 @@ def _trend(runs: list[dict], events: list[dict] = (), measures: list[str] = (), 
     if not shown_charts:
         return ""
     if len(runs) < 2:
-        return _part('trends', 'Trend of the recorded commits',
-                     (f"{count} commit recorded" if count else "no commit recorded yet") + elsewhere,
-                     f'<p class="meta" style="margin:0">{how} Two recorded commits make a trend.</p>')
+        return _section('trends', 'Trend of the recorded commits',
+                        (f"{count} commit recorded" if count else "no commit recorded yet") + elsewhere,
+                        f'<p class="meta" style="margin:0">{how} Two recorded commits make a trend.</p>')
     builtin = {key: (title, unit, both) for key, title, unit, both in TREND_CHARTS}
 
     def section(name: str) -> str:
@@ -1071,7 +1111,7 @@ def _trend(runs: list[dict], events: list[dict] = (), measures: list[str] = (), 
                                                                if last.get('coverage_whole') is not None else ""))
     if last.get('loc') is not None:
         facts.append(f"{last['loc']:,} lines of code")
-    return _part('trends', 'Trend of the recorded commits', " · ".join(facts), "".join(section(name) for name in shown_charts)
+    return _section('trends', 'Trend of the recorded commits', " · ".join(facts), "".join(section(name) for name in shown_charts)
             + f'<p class="meta" style="margin:8px 0 0">One point per recorded commit of this branch, at its date, every '
             'Odoo version together (a dashed line where it changes). Two lines for what is measured both ways: '
             '<strong>per module</strong> (each addon alone with its dependencies, its own tests) and <strong>whole</strong> '
@@ -1117,25 +1157,32 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
     fresh_findings = Counter(titles.get(f['rule'], f['rule']) for e in state.values() for f in e.get('security') or []
                              if before is not None and f['id'] not in before and f['id'] not in reviewed)
     gone_findings = sum(1 for i, rule in (before or {}).items() if i not in current and i not in reviewed and rule not in off)
-    survivors = {addon: n for addon, result in (meta.get('mutation') or {}).items()
+    results, outdated = meta.get('mutation') or {}, meta.get('mutation_outdated') or {}
+    reviewed_changes = meta.get('reviewed_changes') or {}
+    survivors = {addon: n for addon, result in results.items()
                  if (n := sum(1 for m in result.get('mutants', []) if m.get('status') == 'survived' and m.get('new')
-                              and m['id'] not in (meta.get('reviewed_changes') or {})))}
+                              and m['id'] not in reviewed_changes))}
+    # the [[mutation]] lines of reviewed.toml whose change no test misses anymore (the user's request 2026-12-06, like
+    # the security review): its code changed or was removed (a new id), a test notices it now, its addon not measured
+    missed = {m['id'] for result in [*results.values(), *outdated.values()] for m in result.get('mutants', [])
+              if m.get('status') == 'survived'}
+    stale_changes = sorted(reviewed_changes.keys() - missed) if results or outdated else []
     return "".join([
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
         f'<title>Codebase report</title><style>{CSS}{DB_CSS if meta.get("database") else ""}</style><style id="graph-css">{GRAPH_CSS}</style></head><body><main>',
         f'<h1>Codebase report</h1><p class="meta">Generated {E(when)} · {how}</p>{where}',
-        _tiles(summary, old_summary, earlier),
+        _tiles(summary, old_summary, earlier, data['enterprise']),
         _attention(state, summary, old_summary, diff, old_date, meta.get('standard_tests'),
-                   (dict(fresh_findings), gone_findings), survivors, meta.get('database')),
-        _trend(runs, events, meta.get('measures') or [], meta.get('trends'), reviewed, off, meta.get('hidden_runs') or 0),
-        _security(state, reviewed, before, off),
-        _mutation(meta.get('mutation') or {}, meta.get('reviewed_changes') or {}, meta.get('mutation_outdated') or {}),
-        _enterprise(enterprise, dict((diff or {}).get('enterprise_added', []))), _standard(meta.get('standard_tests')),
+                   (dict(fresh_findings), gone_findings), survivors, meta.get('database'), stale_changes),
+        _security(state, reviewed, before, off), _standard(meta.get('standard_tests')),
         _database(meta.get('database'), graphs.get('groups')),
-        _table(state, enterprise, reviewed, meta.get('mutation'), diff, before), _graph(graphs, bool(meta.get('mutation'))),
+        _table(state, enterprise, reviewed, results, diff, before, reviewed_changes, outdated),
+        _graph(graphs, bool(results)),
+        _trend(runs, events, meta.get('measures') or [], meta.get('trends'), reviewed, off, meta.get('hidden_runs') or 0),
         '<footer>Files next to this report: <code>state.json</code> (last results, reused for unchanged addons), '
         '<code>runs/</code> (one file per commit recorded by <code>jsa backfill</code>: the trend), '
         '<code>coverage_odoo.log</code> (full Odoo log of the last measure).</footer>',
+        _how_dialog() if results or outdated else '',
         '</main><script type="application/json" id="data">', json.dumps(data).replace("</", "<\\/"), '</script>',
         f'<script>{JS}</script>' + (f'<script>{DB_JS}</script>' if meta.get('database') else '') + '</body></html>',
     ])

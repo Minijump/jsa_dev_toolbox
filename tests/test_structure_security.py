@@ -267,21 +267,27 @@ def test_the_report_lists_the_findings_and_the_chart_counts_those_not_reviewed(t
             '</span>') in page
     assert '<a href="#security">1 new security finding to review</a>: eval() or exec() (1)' in page  # on top too
     assert 'data-security="13"' in page and '+1</span>' in page  # the table: to review, +1 new
-    # each rule holds its findings, in its own fold, with the change since the previous report in its summary
-    evals =page[page.index('data-rule="eval"'):page.index('</section>', page.index('data-rule="eval"'))]
-    assert '<span class="rcount">2 to review (<span class="neg">+1 new</span>)</span>' in evals
-    assert evals.index('<span class="tag">new</span>') < evals.index("models/other.py") < evals.index("models/sale.py")
-    sudo_fold = page[page.index('data-rule="sudo_rpc"'):page.index('data-rule="route_sudo"')]
-    assert "1 to review · 1 reviewed" in sudo_fold and "Reviewed: checked: managers only" in sudo_fold
-    assert 'To switch it off, in config.toml: <code>[security] skip = ["sudo_rpc"]</code>' in sudo_fold
+    # the section: one line per rule, the change since the previous report, the addons holding them (links to their
+    # line of the table); the findings are in the line of their addon (the user, 2026-12-25)
+    evals = page[page.index('<tr data-rule="eval">'):page.index('</tr>', page.index('<tr data-rule="eval">'))]
+    assert '<td class="num">2 (<span class="neg">+1 new</span>)</td>' in evals
+    assert '<span class="nw"><a href="#addon-my_addon-security">my_addon</a> 2</span>' in evals
+    sudo_row = page[page.index('<tr data-rule="sudo_rpc">'):page.index('<tr data-rule="route_sudo">')]
+    assert '<td class="num">1</td><td class="num">1</td>' in sudo_row  # 1 to review, 1 reviewed
+    assert 'To switch it off, in config.toml: <code>[security] skip = ["sudo_rpc"]</code>' in sudo_row
     assert "matches no finding anymore" in page and "<code>0000000000</code>" in page
+    line = page[page.index('<h3 id="addon-my_addon-security">'):page.index("<h3>Dependencies</h3>", page.index('<h3 id="addon-my_addon-security">'))]
+    assert '<span class="hnote">13 to review (<span class="neg">+1 new</span>) · 1 reviewed</span>' in line
+    found = line[line.index('<p class="rulename">eval() or exec() · <a href="#rule-eval">what it looks for</a></p>'):]
+    assert found.index('<span class="tag">new</span>') < found.index("models/other.py") < found.index("models/sale.py")
+    assert "Reviewed: checked: managers only" in line and line.count('<button class="copy"') == 13
 
     # a finding fixed: gone
     (roots / "my_addon" / "models" / "other.py").unlink()
     codebase.analyse(conf, [roots], out)
     assert "🔒 Security review: 12 to review (-1 gone), 1 reviewed" in capsys.readouterr().out
     page = (out / "report.html").read_text(encoding="utf-8")
-    assert '<span class="rcount">1 to review (<span class="pos">−1 gone</span>)</span>' in page
+    assert '<td class="num">1 (<span class="pos">−1 gone</span>)</td>' in page
 
     # the history keeps the ids of each rule: the chart counts those not reviewed, with today's reviewed.toml
     state, _ = report.load_state(out)
@@ -319,6 +325,7 @@ def test_rules_switched_off_in_config(tmp_path, monkeypatch, capsys):
     assert {f["rule"] for f in state["my_addon"]["security"]} & {"eval", "csrf_off"} == set()
     page = (out / "report.html").read_text(encoding="utf-8")
     assert 'data-rule="eval"' not in page and "Switched off in config.toml" in page and "<code>csrf_off</code>" in page
+    assert 'href="#rule-eval"' not in page
     # every rule off: no security review at all (no section, no chart)
     codebase.analyse({"codebase": {"addons_roots": [str(roots)]}, "security": {"skip": ["*"]}}, [roots], out)
     state, _ = report.load_state(out)
