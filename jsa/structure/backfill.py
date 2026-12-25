@@ -315,12 +315,13 @@ def backfill(dry_run: bool = typer.Option(False, "--dry-run", help="Show the com
                     try:
                         # whole: one addon that cannot install fails them all, like in production (no retry without it)
                         run = codebase.analyse(conf, in_tree, Path(measured), step.profile, profile, measure_all=True,
-                                               measures=measures, trends=trends, all_or_nothing=True)
+                                               measures=measures, trends=trends, all_or_nothing=True, overview=False)
                     except typer.Exit:  # said why: the next measures are taken
                         run = None
                     if run:
                         report.save_run(out, with_event({**run, 'commit': step.sha,
                                                          'code_date': run.get('code_date') or step.date}, step.event))
+                        typer.echo(f"   📦 Recorded: {report.totals(run)}")
                     else:  # Odoo's log, to see why
                         log = Path(measured) / "coverage_odoo.log"
                         kept_log = report.runs_folder(out) / f"{step.sha[:12]}.log"
@@ -331,8 +332,8 @@ def backfill(dry_run: bool = typer.Option(False, "--dry-run", help="Show the com
                         typer.echo(f"⚠️ {step.name}: nothing measured (see above" + (f", Odoo's log: {kept_log})" if log.exists() else ")"))
                 took.append(time.monotonic() - began)
 
-    typer.echo("\n📊 The report of today's code, with the recorded commits in its trend")
-    codebase.analyse(conf, roots, config.ANALYSIS_DIR, measures=measures, trends=trends)
+    codebase.analyse(conf, roots, config.ANALYSIS_DIR, measures=measures, trends=trends, overview=False)
+    typer.echo(f"\n✅ Report updated, the recorded commits in its trend: {config.ANALYSIS_DIR / report.REPORT_FILE}")
     typer.echo(f"✅ {len(todo) - len(failed)} commit(s) recorded" + (f", ⚠️ {len(failed)} not: {', '.join(failed)}" if failed else ""))
     if failed:
         raise typer.Exit(code=1)

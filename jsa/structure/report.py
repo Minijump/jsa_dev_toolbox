@@ -338,14 +338,28 @@ def load_standard_tests(out_dir: Path) -> Optional[dict]:
         return None
 
 
+def totals(summary: dict) -> str:
+    """The totals of the addons on one line (summarize, or the record of a run: it holds them)."""
+    whole = lambda key, text: f" ({text.format(summary[key])} whole)" if summary.get(key) is not None else ""
+    coverage = (f"{summary['coverage']:.0f}% coverage per module" + whole('coverage_whole', "{:.0f}%")
+                if summary['coverage'] is not None else "coverage not measured")
+    return (f"{summary['addons']} addons, {summary['loc']:,} lines, {coverage}, "
+            f"{summary['tests'] - summary['failed']}/{summary['tests']} tests passed" + whole('failed_whole', "{} failed")
+            + f", {summary['not_installable']} not installable" + whole('not_installable_whole', "{}"))
+
+
 def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Result]], out_dir: Path,
                   extra: Optional[dict] = None, run: Optional[dict] = None, standard: Optional[dict] = None,
                   measures: Optional[dict] = None, trends: Optional[dict] = None, reviewed: Optional[dict] = None,
                   reviewed_changes: Optional[dict] = None, security_off: Optional[list] = None,
-                  branch: Optional[dict] = None) -> Optional[dict]:
+                  branch: Optional[dict] = None, overview: bool = True) -> Optional[dict]:
     """`run` describes a coverage run ({'profile', 'odoo', 'code_date'}) when addons were measured now: its record
     (what jsa backfill keeps of a commit: the totals, measures...) is returned, None when nothing was measured.
     `branch`: the git branch of the code (codebase.branch_of): the trend shows the recorded commits of that branch.
+    `overview`: the totals, measures, security review and the report's path in the terminal, for jsa structure; the
+    other commands making the report (jsa mutation, jsa backfill) say only their own work (the user's rule
+    2026-12-25: the terminal says what the command did and what needs action now, the facts are in the report).
+    What needs action is said in both cases (graphviz missing, mutation results out of date).
     `standard`: the results of the standard modules' tests run now; else those of the last time they were run.
     `measures`: the counts of [[report.measures]] of config.toml ({label: count}), recorded with the run.
     `trends`: [report] trends / trends_open of config.toml, the charts shown and unfolded (none: the default).
@@ -375,7 +389,8 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
     events = ([{'date': r['code_date'], 'event': r['event']} for r in shown if r.get('event') and r.get('code_date')]
               + plan_events(config.backfill_file()))
 
-    typer.echo("🧭 Drawing the dependency graph...")
+    if overview:
+        typer.echo("🧭 Drawing the dependency graph...")
     # each picture has its own layout: without the duplicate links, it is drawn as if they did not exist
     duplicates = duplicate_links(dependencies)
     graphs = {f"{view}{'_dup' if shown else ''}": render_svg(build_dot(loc, dependencies, view == 'all', duplicates, shown))
@@ -404,12 +419,9 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
     if outdated:
         typer.echo(f"🧬 Mutation testing out of date, not shown (their code changed): {', '.join(sorted(outdated))}; "
                    "shown again once measured again (jsa mutation) or when the code is back")
-    whole = lambda key, text: f" ({text.format(summary[key])} whole)" if summary.get(key) is not None else ""
-    coverage = (f"{summary['coverage']:.0f}% coverage per module" + whole('coverage_whole', "{:.0f}%")
-                if summary['coverage'] is not None else "coverage not measured")
-    typer.echo(f"📦 {summary['addons']} addons, {summary['loc']:,} lines, {coverage}, "
-               f"{summary['tests'] - summary['failed']}/{summary['tests']} tests passed" + whole('failed_whole', "{} failed")
-               + f", {summary['not_installable']} not installable" + whole('not_installable_whole', "{}"))
+    if not overview:
+        return record
+    typer.echo(f"📦 {totals(summary)}")
     if measures:
         typer.echo("📏 " + ", ".join(f"{label}: {count:,}" for label, count in measures.items()))
     found = security_ids(new)

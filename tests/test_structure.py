@@ -629,3 +629,28 @@ def test_without_a_profile_the_one_running_the_odoo_version_of_the_addons(tmp_pa
         codebase.structure(coverage_enabled=True, profile=profile, standard_tests=False, measure_all=False,
                            mutation_scope="no", database_name=None, with_code=False, open_it=False)
     assert chosen == ["new", "old"]
+
+
+def test_only_jsa_structure_prints_the_overview(tmp_path, monkeypatch, capsys):
+    # the user's rule (2026-12-25): the terminal says what the command did and what needs action now, the facts are in
+    # the report. jsa mutation and jsa backfill make the report without its totals; the enterprise dependencies of
+    # the addons are printed by no command (one line per addon: most of them at work)
+    for name, depends in (("a", ["base", "ent_mod"]), ("b", ["a"])):
+        (tmp_path / "roots" / name).mkdir(parents=True)
+        (tmp_path / "roots" / name / "__manifest__.py").write_text(f"{{'name': '{name}', 'depends': {depends}}}")
+    monkeypatch.setattr(config, "REVIEWED_FILE", tmp_path / "reviewed.toml")
+    monkeypatch.setattr(codebase, "enterprise_modules", lambda conf: {"ent_mod"})
+    out = tmp_path / "out"
+    out.mkdir()
+    said = lambda: [line for line in capsys.readouterr().out.splitlines() if "graphviz" not in line]  # not installed
+    codebase.analyse({}, [tmp_path / "roots"], out)  # jsa structure
+    lines = said()
+    assert lines[0] == "🧭 Drawing the dependency graph..." and lines[1].startswith("📦 2 addons, ")
+    assert "🔒 Security review: nothing to review" in lines and f"✅ Report: {out / report.REPORT_FILE}" in lines
+    assert not [line for line in lines if "enterprise" in line]
+    codebase.analyse({}, [tmp_path / "roots"], out, overview=False)  # jsa mutation, jsa backfill: their own lines
+    assert said() == []
+    state, _ = report.load_state(out)
+    assert state["a"]["enterprise"] == ["ent_mod"]  # in the report
+    assert report.totals({**report.summarize(state), "date": "x"}) == ("2 addons, 2 lines, coverage not measured, "
+                                                                       "0/0 tests passed, 0 not installable")

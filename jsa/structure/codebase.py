@@ -324,12 +324,15 @@ def coverage_profile_of(name: str, conf: dict) -> dict:
 
 def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str] = None,
             coverage_profile: Optional[dict] = None, measure_all: bool = False, standard_tests: bool = False,
-            measures: list[Measure] = (), trends: Optional[dict] = None, all_or_nothing: bool = False) -> Optional[dict]:
+            measures: list[Measure] = (), trends: Optional[dict] = None, all_or_nothing: bool = False,
+            overview: bool = True) -> Optional[dict]:
     """What 'jsa structure' does: the report of the addons of `roots`, written in `out_dir` (state.json,
     report.html), with their tests run under coverage when `coverage_profile` (named `profile`) is given: per module
     (each addon alone) and whole (all together, kept under 'whole' in the state of each addon).
     `all_or_nothing` (whole): an addon that cannot install makes them all not installable together, as in production,
     instead of being left out and the others tried again (jsa backfill); the measures per module stay.
+    `overview`: the totals and the report's path in the terminal (jsa structure); the other commands making the
+    report say only their own work (the user's rule 2026-12-25, see report.write_reports).
     Returns the record of the run (what jsa backfill keeps of a commit), None when nothing was measured."""
     reviewed = security.load_reviewed(config.REVIEWED_FILE)  # a mistake there stops before anything is measured
     reviewed_changes = security.load_reviewed(config.REVIEWED_FILE, 'mutation')
@@ -422,8 +425,6 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
     enterprise = enterprise_modules(conf)
     for name in addons:
         state_extra[name]['enterprise'] = None if enterprise is None else sorted(set(dependencies[name]) & enterprise)
-        if state_extra[name]['enterprise']:
-            typer.echo(f"⚠️ {name} depends on Odoo enterprise: {', '.join(state_extra[name]['enterprise'])}")
     # the places to review for security, read in the code (seconds): every run, with or without -c; none when every
     # rule is switched off
     if len(off) < len(security.RULES):
@@ -439,7 +440,8 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
         typer.echo(f"{'⚠️' if failed else '✅'} Standard modules: {sum(r['tests'] for r in standard.values())} test(s) "
                    f"in {len(standard)} module(s), {failed} failed")
     return report.write_reports(loc, dependencies, results, out_dir, state_extra, run, standard,
-                                count_measures(addons, measures), trends, reviewed, reviewed_changes, off, branch_of(roots))
+                                count_measures(addons, measures), trends, reviewed, reviewed_changes, off, branch_of(roots),
+                                overview)
 
 
 def open_report():

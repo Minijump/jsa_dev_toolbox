@@ -326,8 +326,9 @@ def mutation(
     names = addons_of(conf, names, scope)
     profile = profile or codebase.profile_of_addons(conf, config.addons_roots(conf))
     failed = measure_addons(conf, names, profile, workers, measure_all)
-    typer.echo("📊 The report, with the changes not noticed")
-    codebase.analyse(conf, config.addons_roots(conf), config.ANALYSIS_DIR)
+    codebase.analyse(conf, config.addons_roots(conf), config.ANALYSIS_DIR, overview=False)  # mutation lines only
+    typer.echo(f"✅ Report updated, with the changes not noticed: {config.ANALYSIS_DIR / report.REPORT_FILE} "
+               "(open it with: jsa report)")
     if failed:
         raise typer.Exit(code=1)
 
