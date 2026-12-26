@@ -117,6 +117,8 @@ def coverage_command(
     else:
         typer.echo(f"ℹ️ {module}: nothing to cover (only the code inside functions counts)")
     took = ui.duration(time.monotonic() - started)
+    for line in odoo.skipped_lines(result.skipped):
+        typer.echo(line)
     if result.failed:
         typer.echo(f"❌ {result.failures} of {ui.plural(result.tests, 'test')} failed ({took}): {', '.join(result.failed)}")
         typer.echo(f"   Odoo log: {log_file}")

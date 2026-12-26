@@ -93,6 +93,10 @@ def test_verdict_of_a_commit():
     assert bisect.verdict(info, "mine") == (bisect.FAILS, "fails: T.test_x")
     assert bisect.verdict(LogInfo(loaded=["mine"], registry_failed=True), "mine")[0] == bisect.UNTESTABLE
     assert bisect.verdict(LogInfo(crashed=True), "mine")[0] == bisect.UNTESTABLE
+    skipped = LogInfo()  # a tour without Chrome: not a success either
+    skipped.feed("1 INFO db odoo.addons.mine.tests.test_a: Starting T.test_x ...")
+    skipped.feed("1 INFO db odoo.addons.mine.tests.test_a: skipped T.test_x : Chrome executable not found")
+    assert bisect.verdict(skipped, "mine") == (bisect.UNTESTABLE, "the test was skipped (Chrome executable not found)")
     assert (bisect.PASSES, bisect.FAILS, bisect.UNTESTABLE) == ("good", "bad", "skip")  # what git bisect is told
 
 

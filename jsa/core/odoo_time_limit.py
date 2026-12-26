@@ -117,8 +117,10 @@ def main():
                 tests = [getattr(t, '_testMethodName', '?') for t in self if type(t) is test_class]
                 announce(test_class, f"setUpClass {test_class.__name__}: {' '.join(tests)}")
                 measured_as("test")
+            skipped = getattr(result, 'skipped', 0)
             set_up(self, test, result)
-            mark_not_run(self, test_class)
+            if getattr(result, 'skipped', 0) == skipped:  # else its setUpClass skipped the class: nothing failed
+                mark_not_run(self, test_class)
 
         def tear_down_previous_class(self, test, result):
             previous = getattr(result, '_previousTestClass', None)

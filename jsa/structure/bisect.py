@@ -90,7 +90,8 @@ def verdict(info: LogInfo, module: str) -> tuple[str, str]:
     if info.failed_tests.get(module):
         return FAILS, f"fails: {', '.join(info.failed_tests[module])}"
     if not info.tests[module]:
-        return UNTESTABLE, "the test did not run (see the log)"
+        why = ", ".join(sorted(set(info.skipped_tests.get(module, {}).values())))
+        return UNTESTABLE, f"the test was skipped ({why})" if why else "the test did not run (see the log)"
     return PASSES, f"passes ({info.tests[module]} test(s))"
 
 

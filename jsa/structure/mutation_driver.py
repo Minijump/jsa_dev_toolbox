@@ -8,8 +8,8 @@ Odoo is loaded once. The tests of the addon run twice as they are (the reference
 out (failing, or flaky); each test records which mutants its code reached (jsa_mutant_switch.REC), its class setup too.
 Then, for each mutant, a copy of this process (fork) runs only the tests that reach it, the mutant active: some test
 fails = the mutant is killed (the tests noticed), none = it survived. The database is never changed: Odoo's tests roll
-back what they do, and each copy ends with its process. Browser tests (HttpCase: tours, pages) are left out: they need
-Odoo's web server.
+back what they do, and each copy ends with its process. The web tests (HttpCase: tours in a browser, pages) get Odoo's
+web server in their copy; being long, they only run for a mutant that the other tests do not notice.
 Progress on stdout, one line per mutant: "JSA <index> <status>".
 """
 import json
@@ -27,12 +27,23 @@ import jsa_mutant_switch as switch
 
 def main(arguments_file):
     args = json.load(open(arguments_file))
+
+    def stop(*_):  # once: the copy running a test, and its browser, are stopped on the way out (in_child)
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN)
+        sys.exit(1)
+
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C: jsa gets it too, and stops this process with a SIGTERM
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)  # the terminal was closed
     import odoo
     from odoo.tools import config
     config.parse_config(["-d", args["db"], "--addons-path", args["addons_path"], "--data-dir", args["data_dir"],
-                         "--test-tags", f"/{args['module']}", "--logfile", args["log"], "--log-level", "info"])
-    from odoo import sql_db
+                         "--test-tags", f"/{args['module']}", "--logfile", args["log"], "--log-level", "info",
+                         "--http-interface", "127.0.0.1", "--http-port", "0"])  # 0: a free port, see web_server
+    from odoo import SUPERUSER_ID, api, http, sql_db
     from odoo.modules import module as odoo_module
+    from odoo.service import server
     from odoo.tests import loader
     from odoo.tests.common import HttpCase
     from odoo.tests.result import OdooTestResult
@@ -43,10 +54,12 @@ def main(arguments_file):
         from odoo.modules.registry import Registry
 
     class Result(OdooTestResult):
-        """The tests that failed, and (record) the mutants each test reached, and each class setup."""
+        """The tests that failed (without `record`, the first one ends the run: enough to say that the tests notice
+        the mutant), those skipped, and (record) the mutants each test reached, and each class setup."""
         def __init__(self, record):
             super().__init__()
-            self.record, self.failed, self.reached, self.setup, self.times = record, set(), {}, {}, {}
+            self.record, self.failed, self.skips = record, set(), {}
+            self.reached, self.setup, self.times = {}, {}, {}
 
         def startTest(self, test):
             super().startTest(test)
@@ -58,16 +71,24 @@ def main(arguments_file):
             super().stopTest(test)
             self.times[test.id()] = time.time() - self.started
             if self.record:
-                self.reached[test.id()] = sorted(switch.REC)
-                switch.REC = None
+                self.reached[test.id()] = recorded()
 
         def addError(self, test, err):
             super().addError(test, err)
-            self.failed.add(test_id(test))
+            self.noticed(test)
 
         def addFailure(self, test, err):
             super().addFailure(test, err)
+            self.noticed(test)
+
+        def noticed(self, test):
             self.failed.add(test_id(test))
+            self.shouldStop = not self.record
+
+        def addSkip(self, test, reason):
+            super().addSkip(test, reason)
+            if not hasattr(test, "test_case"):  # a subTest skipped: its test runs
+                self.skips[test_id(test)] = str(reason)
 
     set_up = OdooSuite._handleClassSetUp
 
@@ -75,22 +96,31 @@ def main(arguments_file):
         if getattr(result, "record", False) and result._previousTestClass is not type(test):
             switch.REC = set()
             set_up(self, test, result)
-            result.setup[class_id(type(test))] = sorted(switch.REC)
-            switch.REC = None
+            result.setup[class_id(type(test))] = recorded()
         else:
             set_up(self, test, result)
 
     OdooSuite._handleClassSetUp = handle_class_setup
 
     def tests():
-        found = []
-        for position in ("at_install", "post_install"):
-            found += [t for t in loader.make_suite([args["module"]], position) if not isinstance(t, HttpCase)]
-        return found
+        return [t for position in ("at_install", "post_install") for t in loader.make_suite([args["module"]], position)]
 
-    def browser_tests():
-        return sum(1 for position in ("at_install", "post_install")
-                   for t in loader.make_suite([args["module"]], position) if isinstance(t, HttpCase))
+    def web_server():
+        """Odoo's web server in this copy, on a free port (several copies run at the same time)."""
+        server.server = server.ThreadedServer(http.root)
+        server.server.http_spawn()
+        deadline = time.time() + 30
+        while server.server.httpd is None:
+            if time.time() > deadline:
+                raise RuntimeError("Odoo's web server did not start")
+            time.sleep(0.01)
+        config["http_port"] = server.server.httpd.server_port  # where the tests of Odoo 17 read it
+
+    def assets():
+        """The JS and CSS bundles made once and saved, like Odoo does before its tests: else every copy makes them
+        again (20 s), since nothing it writes is kept."""
+        with Registry(args["db"]).cursor() as cr:
+            api.Environment(cr, SUPERUSER_ID, {})["ir.qweb"]._pregenerate_assets_bundles()
 
     def run(chosen, record=False):
         odoo_module.current_test = True
@@ -101,19 +131,29 @@ def main(arguments_file):
 
     threading.current_thread().dbname = args["db"]
     Registry(args["db"])  # loaded once: each copy (fork) has it
+    web = {t.id() for t in tests() if isinstance(t, HttpCase)}
+    if web:
+        in_child(assets, 600, sql_db)
 
     def reference():
+        if web:
+            web_server()
         result = run(tests(), record=True)
-        return {"failed": sorted(result.failed), "reached": result.reached, "setup": result.setup, "times": result.times}
+        return {"failed": sorted(result.failed), "skips": result.skips, "reached": result.reached,
+                "setup": result.setup, "times": result.times}
 
     started = time.time()
     status, first = in_child(reference, 3600, sql_db)
     if status != "ok":
         raise SystemExit(f"the tests of {args['module']} could not run: {first}")
     status, second = in_child(reference, 3600, sql_db)
-    flaky = set(first["failed"]) ^ set(second["failed"] if status == "ok" else first["failed"])
+    second = second if status == "ok" else first
+    flaky = set(first["failed"]) ^ set(second["failed"])
     left_out = set(first["failed"]) | flaky
-    usable = [t for t in tests() if t.id() not in left_out and f"class:{class_id(type(t))}" not in left_out]
+    skips = {**first["skips"], **second["skips"]}  # {test or class: why}: nothing it could notice
+    why_skipped = lambda t: skips.get(t.id(), skips.get(f"class:{class_id(type(t))}"))
+    usable = [t for t in tests() if t.id() not in left_out and f"class:{class_id(type(t))}" not in left_out
+              and why_skipped(t) is None]
     reference_seconds = (time.time() - started) / 2
 
     results = []
@@ -127,25 +167,37 @@ def main(arguments_file):
             results.append({"index": k, "status": "not reached", "killers": [], "tests": []})
             print(f"JSA {k} not reached", flush=True)
             continue
-        budget = 10 + 3 * sum(first["times"].get(name, 1) for name in chosen)
 
         def one():
             Registry(args["db"]).clear_all_caches()  # nothing the original code put in a cache is reused
+            if names & web:
+                web_server()
             switch.ACTIVE = k
-            return sorted(run([t for t in tests() if t.id() in chosen]).failed)
+            return sorted(run([t for t in tests() if t.id() in names]).failed)
 
         began = time.time()
-        status, failed = in_child(one, budget, sql_db)
-        classes = {f"class:{name.rsplit('.', 1)[0]}" for name in chosen}
-        killers = [name for name in failed if name in chosen or name in classes] if status == "ok" else []
-        verdict = ("killed" if killers else "survived") if status == "ok" else "killed"
+        for names in (set(chosen) - web, set(chosen) & web):  # the web tests last: only when the others notice nothing
+            if not names:
+                continue
+            status, failed = in_child(one, 10 + 3 * sum(first["times"].get(name, 1) for name in names), sql_db)
+            classes = {f"class:{name.rsplit('.', 1)[0]}" for name in names}
+            killers = [name for name in failed if name in names or name in classes] if status == "ok" else []
+            verdict = "killed" if killers or status != "ok" else "survived"
+            if verdict == "killed":
+                break
         results.append({"index": k, "status": verdict, "killers": killers, "tests": chosen,
                         "why": None if status == "ok" else status, "seconds": round(time.time() - began, 2)})
         print(f"JSA {k} {verdict}", flush=True)
 
-    json.dump({"tests": [t.id() for t in tests()], "left_out": sorted(left_out), "flaky": sorted(flaky),
-               "browser_tests": browser_tests(), "reference_seconds": round(reference_seconds, 1), "mutants": results},
-              open(args["out"], "w"), indent=1)
+    json.dump({"tests": [t.id() for t in tests()], "web": sorted(web), "left_out": sorted(left_out),
+               "flaky": sorted(flaky), "skipped": {t.id(): why_skipped(t) for t in tests() if why_skipped(t) is not None},
+               "reference_seconds": round(reference_seconds, 1), "mutants": results}, open(args["out"], "w"), indent=1)
+
+
+def recorded():
+    """The mutants reached since switch.REC was set. A web request may still be running: it no longer adds to them."""
+    reached, switch.REC = switch.REC, None
+    return sorted(reached)
 
 
 def test_id(test):
@@ -162,7 +214,8 @@ def class_id(cls):
 
 def in_child(function, timeout, sql_db):
     """function() in a copy of this process (fork): ('ok', what it gave) | ('crash', why) | ('timeout', None). The
-    copy opens its own connections to the database (those of this process are closed first)."""
+    copy opens its own connections to the database (those of this process are closed first). It has its own process
+    group: what it started (a browser) is stopped with it, also when this process is stopped."""
     sql_db.close_all()
     read, write = os.pipe()
     pid = os.fork()
@@ -175,21 +228,22 @@ def in_child(function, timeout, sql_db):
         with os.fdopen(write, "wb") as f:
             f.write(data)
         os._exit(0)
-    os.close(write)
     chunks, deadline = [], time.time() + timeout
-    while True:
-        left = deadline - time.time()
-        if left <= 0 or not select.select([read], [], [], left)[0]:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
-            os.close(read)
-            return "timeout", None
-        chunk = os.read(read, 1 << 16)
-        if not chunk:
-            break
-        chunks.append(chunk)
-    os.close(read)
-    os.waitpid(pid, 0)
+    try:
+        os.setpgid(pid, pid)
+        os.close(write)
+        while True:
+            left = deadline - time.time()
+            if left <= 0 or not select.select([read], [], [], left)[0]:
+                return "timeout", None
+            chunk = os.read(read, 1 << 16)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(read)
     return pickle.loads(b"".join(chunks)) if chunks else ("crash", "the copy of Odoo died")
 
 

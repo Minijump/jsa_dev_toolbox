@@ -35,7 +35,7 @@ pipx ensurepath                      # once: puts ~/.local/bin on your PATH, the
 git clone https://github.com/Minijump/jsa_dev_toolbox.git jsa_dev_toolbox && cd jsa_dev_toolbox
 pipx install -e .                    # -e: jsa runs the code of this folder
 cp config.example.toml config.toml   # then adapt it, see below
-jsa doctor                           # checks PostgreSQL, pgvector, graphviz, config.toml, profiles...
+jsa doctor                           # checks PostgreSQL, pgvector, graphviz, Chrome, config.toml, profiles...
 ```
 jsa works from any folder, but always reads its dumps in `dumps/` and writes its reports in `codebase_analysis/`
 inside the toolbox folder.
@@ -338,6 +338,11 @@ The report shows both: the value per module first, then the whole one (tiles, ta
   either: only what runs from the `setUpClass` of a test class to its `tearDownClass`. So an addon without tests is
   at 0%. Tests that run code without checking it still count it: that is the limit of any coverage. Needs coverage.py
   7.6 or later in the Python of the profile (`jsa doctor` says it; `<python> -m pip install -U coverage`).
+- Skipped tests are not counted as passed: they are shown apart, with the reason. **Tours** need Chrome (or Chromium)
+  where Odoo runs, so in WSL, and `websocket-client` in the Python of the profile: without them Odoo skips every tour,
+  and the code only they run counts as not covered. `jsa doctor` says what is missing. Chrome on Ubuntu:
+  `wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb`, then
+  `sudo apt install ./google-chrome-stable_current_amd64.deb`. Then measure again with `--all`.
 - Not measured: tests, manifests, `__init__.py`, hooks and migration scripts, which only run when a module is
   installed, upgraded or uninstalled.
 - Only what changed is measured again: per module, an addon keeps its last result while its code, its custom
@@ -435,6 +440,10 @@ one report).
   several workers (`-w`, each an Odoo with its own database). Measured: 2 minutes for an addon of 800 lines, 3 when
   its test classes build a lot of data (accounting). The addons that did not change (nor those they depend on, Odoo,
   the rules) keep their results: running it again costs nothing (`--all` measures them again).
+- Tours and tests of web pages (`HttpCase`) are run too, on Odoo's web server. Being long, they run last, only for the
+  changes the other tests do not notice; an addon that has some takes 1 to 2 minutes more, plus a few seconds for each
+  of these changes. Without Chrome the tours are skipped (see the coverage above): what only they check shows as not
+  noticed, jsa says which ones. After installing it: `jsa mutation <addon> --all`.
 - What is never changed: text (error messages, strings), `raise`, logging, `_()`, `ensure_one()`, `super()` calls,
   field definitions; the kinds of changes that cannot matter (the id of `(0, 0, vals)`, the default of
   `.get(k, 0.0)`, `return True` of a button, the number of a comparison) or that nobody tests (the action a method
@@ -446,8 +455,7 @@ one report).
   then says that no test looks at what the method returns.
 - No false alarm, as far as it can: the tests run twice first, and those failing or flaky are left out; a change
   that survives but whose code also runs while installing (values computed then, on the demo data) is checked again
-  by a real install with that change. Browser tests (tours) are not run: what only they check shows as not noticed
-  (the report says how many). Some changes cannot matter at all (a fast and a slow path giving the same result): in
+  by a real install with that change (without the tours: a minute more each time). Some changes cannot matter at all (a fast and a slow path giving the same result): in
   the prototype, about 3 in 100; when one is listed, copy its lines into `reviewed.toml` and say why in `reason`
   (`[[mutation]]`, like the security review): it is shown folded. Its id stays the same when lines move or the code
   is reformatted; it changes when the code of the change itself, its method or its file changes (then it is listed

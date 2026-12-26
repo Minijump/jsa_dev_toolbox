@@ -7,7 +7,7 @@ from typing import Iterator
 import typer
 
 from . import self_update
-from .core import config, pg, plugins
+from .core import config, odoo, pg, plugins
 from .core.addons import find_addons
 from .db import restore, restore_sql, restore_steps
 from .structure import coverage
@@ -67,6 +67,12 @@ def check_tools() -> Iterator[Check]:
             yield OK, icon, f"{tool} found"
         else:
             yield WARN, icon, f"{tool} not found: {why}"
+    browser = odoo.browser()
+    if browser:
+        yield OK, "🌐", f"{Path(browser).name} found: Odoo can run the tours"
+    else:
+        yield WARN, "🌐", ("Chrome not found: Odoo skips the tours, their code counts as not tested (install Google Chrome "
+                          "or Chromium here, in WSL, or set ODOO_BROWSER_BIN)")
     try:
         matches = self_update.installed_matches_repo()
     except OSError:
@@ -130,6 +136,11 @@ def check_config() -> Iterator[Check]:
             yield OK, "🎯", f"Profile '{name}': coverage {out} installed"
         else:
             yield WARN, "🎯", f"Profile '{name}': 'coverage' is not installed in its python: needed by 'jsa structure -c'"
+        if _run(profile['python'], "-c", "import websocket")[0]:
+            yield OK, "🌐", f"Profile '{name}': websocket-client installed"
+        else:
+            yield WARN, "🌐", (f"Profile '{name}': 'websocket-client' is not installed in its python: Odoo skips the tours, "
+                              f"their code counts as not tested: {profile['python']} -m pip install websocket-client")
     found = plugins.find(conf)
     if found:
         yield OK, "🔌", f"{len(found)} plugin(s): {', '.join(plugins.name(p) for p in found)}"

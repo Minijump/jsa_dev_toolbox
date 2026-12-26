@@ -408,6 +408,11 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
                 typer.echo(f"⚠️ {name}: {coverage.describe(alone)}")
             if problem(other) and coverage.describe(other) != coverage.describe(alone):
                 typer.echo(f"⚠️ {name}, with all the addons (whole): {coverage.describe(other)}")
+        lacking = [(name, why) for name, r in results.items() for why in r.skipped.values() if odoo.BROWSER_RE.search(why)]
+        if lacking:
+            typer.echo(f"⚠️ {ui.plural(len(lacking), 'browser test')} (tours) skipped in "
+                       f"{ui.plural(len({name for name, _ in lacking}), 'addon')}: {', '.join(sorted({w for _, w in lacking}))}. "
+                       "'jsa doctor' says what to install, then measure again with --all")
         # their tests never ran: 0% covered, weighed with what coverage would have measured in them
         unweighed = {name: addons[name] for name in addons
                      if any(r.coverage == coverage.NOT_INSTALLABLE and not r.statements for r in (results[name], together[name]))}

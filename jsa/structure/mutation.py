@@ -9,7 +9,8 @@ How (the prototype measured it: 2 to 3 minutes for an addon of 800 lines, 4 work
 2. a database with the addon's dependencies (with demo data), copied (seconds), the copy of the addon installed in it
    (recording which mutants installing it runs);
 3. N workers, each with its own copy of that database (parallel tests in one database could wait on each other's
-   locks), each loading Odoo once, then one copy of itself (fork) per mutant: Linux only (WSL);
+   locks), each loading Odoo once, then one copy of itself (fork) per mutant: Linux only (WSL). The tours and the
+   tests of pages run last, for the mutants that the other tests do not notice (they need Chrome: jsa doctor);
 4. a mutant that survived but whose code also runs while installing is checked again by a real install with that
    mutant on (the values Odoo computed while installing, e.g. on demo data, were computed by the original code: a test
    reading them might have noticed): slower, but few.
@@ -54,8 +55,9 @@ if _INSTALL:
 
 
 def m(k):
-    if REC is not None:
-        REC.add(k)
+    reached = REC  # read once: a web request runs in another thread than the test that ends
+    if reached is not None:
+        reached.add(k)
     return ACTIVE == k
 '''
 KEYS = ('addons', 'skip')
@@ -129,7 +131,8 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
     (results_dir() / f"{name}_tests.log").write_text("", encoding="utf-8")  # Odoo's log of the workers (all of them)
     prefix = f"{profile['db_prefix']}_mut_{uuid.uuid4().hex[:6]}"
     databases = []
-    with tempfile.TemporaryDirectory(prefix="jsa_mutation_") as tmp:
+    # a short name: Chrome puts a socket in a folder of it, whose path is limited to 107 characters
+    with tempfile.TemporaryDirectory(prefix="jsa_", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         data_dir, copies, switch = tmp / "data", tmp / "addons", tmp / "switch"
         copies.mkdir()
@@ -184,7 +187,7 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
                 mutant.update({k: v for k, v in outcome.get(mutant['index'], {'status': 'not reached'}).items()
                                if k in ('status', 'killers', 'tests')})
                 mutant['install'] = mutant['index'] in at_install
-            left_out = set(ran[0]['left_out'])
+            left_out = {*ran[0]['left_out'], *ran[0]['skipped'], *ran[0]['web']}
             every_test = [t for t in ran[0]['tests'] if t not in left_out
                           and f"class:{t.rsplit('.', 1)[0]}" not in left_out]
             check_again(name, [m for m in found if m['status'] == 'survived' and m['install']], every_test, mutated,
@@ -196,7 +199,8 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
     return {'mutants': [{k: v for k, v in m.items() if k not in ('index', 'tests')} | {'killers': short_names(m.get('killers'))}
                         for m in found],
             'tests': len(first['tests']), 'left_out': short_names(first['left_out']), 'flaky': short_names(first['flaky']),
-            'browser_tests': first['browser_tests'], 'seconds': round(time.monotonic() - started)}
+            'skipped': dict(zip(short_names(first['skipped']), first['skipped'].values())),
+            'seconds': round(time.monotonic() - started)}
 
 
 def short_names(tests) -> list[str]:
@@ -216,8 +220,9 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
             'db': worker_db, 'addons_path': ",".join(mutated['addons_paths']), 'data_dir': str(data_dir), 'module': name,
             'mutants': str(mutants_file), 'slice': [i, len(worker_dbs)], 'log': str(results_dir() / f"{name}_tests.log"),
             'out': str(out)}), encoding="utf-8")
-        procs.append(python_script(profile, DRIVER, str(arguments), env=env, cwd=tmp, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, errors="replace"))
+        # TMPDIR: what the browsers of the tours write goes with the temporary folder
+        procs.append(python_script(profile, DRIVER, str(arguments), env={**env, 'TMPDIR': str(tmp)}, cwd=tmp,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"))
         outs.append(out)
     tails = [[] for _ in procs]
 
@@ -244,7 +249,12 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
             t.join(5)
     finally:
         for p in procs:
-            if p.poll() is None:
+            if p.poll() is None:  # Ctrl-C
+                p.terminate()  # it stops its copy of Odoo running a test, and the browser of that one
+        for p in procs:
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
                 p.kill()
         status.done()
     if any(p.returncode != 0 or not out.exists() for p, out in zip(procs, outs)):
@@ -257,7 +267,8 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
 def check_again(name, survivors, every_test, mutated, deps_db, data_dir, log, demo, env, time_limit, db):
     """A survivor whose code also runs while installing: installed for real with its mutant on, and every test of the
     addon run (not only those reaching its code: a test reading a value computed while installing notices it without
-    running that code; the browser tests and those left out excepted). One fails: the tests notice it, killed."""
+    running that code; except those left out or skipped, and the web tests: a minute more for each survivor). One
+    fails: the tests notice it, killed."""
     for number, mutant in enumerate(survivors, 1):
         typer.echo(f"   🔁 {name}: survivor {number}/{len(survivors)} also runs while installing, checked by a real "
                    f"install ({mutant['file']}:{mutant['line']})")
@@ -367,7 +378,8 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
     for name in names:
         key = fingerprint(name, addons, graph, odoo_profile, chosen['skip'])
         previous = load(name)
-        if previous.get('fingerprint') == key and not measure_all:
+        # browser_tests: jsa 0.54 or older did not run the web tests of the addon
+        if previous.get('fingerprint') == key and not measure_all and not previous.get('browser_tests'):
             typer.echo(f"♻️ {name}: unchanged since its last measure ({previous.get('date', '?')[:16]}), kept (--all "
                        "measures it again)")
             if previous.get('code') != code[name]:  # measured by jsa 0.46 or older: its code was not recorded
@@ -398,9 +410,8 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
             show_survivors(name, result, reviewed)
         summaries.append(f"{summary(name, result)} ({ui.duration(result['seconds'])})")
         typer.echo(summaries[-1])
-        if result.get('browser_tests'):
-            typer.echo(f"   ℹ️ {result['browser_tests']} browser test(s) (tours) not run: what only they check counts as "
-                       "not noticed")
+        for line in odoo.skipped_lines(result.get('skipped', {})):
+            typer.echo(f"   {line}")
         if result.get('left_out'):
             typer.echo(f"   ⚠️ left out (failing or flaky without any change): {', '.join(result['left_out'])}")
     if verbose and len(summaries) > 1:

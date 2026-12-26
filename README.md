@@ -46,7 +46,7 @@ run from that folder or below, or with `jsa -P <folder> <command>`.
 | `jsa quote-pdfs <db>` | puts back the PDF files of the quotation headers and footers (Odoo 18+), from `plugins/quote_pdfs/` | `-p <profile>` (required): the Odoo of the database<br>`--list`: only list them, with their id |
 | **jsa** | | |
 | `jsa init [folder]` | makes a folder a project: its settings (only what differs from the toolbox's `config.toml`), reviewed findings and reports in its `.jsa/` | |
-| `jsa doctor` | checks PostgreSQL, graphviz, `config.toml`, the profiles and the plugins | |
+| `jsa doctor` | checks PostgreSQL, graphviz, Chrome (for the tours), `config.toml`, the profiles and the plugins | |
 | `jsa version` | which code runs, and whether the repository has newer commits | `--no-fetch`: do not ask the remote |
 | `jsa update` | pulls and reinstalls jsa | |
 

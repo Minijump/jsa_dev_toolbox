@@ -513,3 +513,49 @@ def test_verbose_lists_the_changes_no_test_notices_then_the_summary(tmp_path, mo
     mutation.measure_addons({}, ["acme", "other"], "19", verbose=True)
     end = capsys.readouterr().out.rstrip().splitlines()[-2:]
     assert end[0].startswith("🔎 acme: ") and end[1].startswith("🔎 other: ") and end[1].endswith("(1m05s)")
+
+
+def test_an_addon_whose_web_tests_an_older_jsa_did_not_run_is_measured_again(tmp_path, monkeypatch, capsys):
+    (tmp_path / "roots" / "shop").mkdir(parents=True)
+    (tmp_path / "roots" / "shop" / "__manifest__.py").write_text("{'name': 'shop', 'depends': ['base']}")
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "out")
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path / "roots"])
+    monkeypatch.setattr(config, "load_profile", lambda name, conf: {"python": "python", "db_prefix": "t",
+                                                                    "odoo_root": "odoo", "enterprise": None})
+    monkeypatch.setattr(mutation, "standard_depends", lambda profile: {"base": []})
+    monkeypatch.setattr(mutation.odoo, "source_version", lambda profile: "odoo")
+    monkeypatch.setattr(mutation.odoo, "major_version", lambda profile: 19)
+    measured = []
+    results = [{"browser_tests": 2}, {"skipped": {"TestTour.test_a": "Chrome executable not found"}}]
+    monkeypatch.setattr(mutation, "measure", lambda name, *args: measured.append(name) or {
+        "mutants": [{"id": "x", "status": "killed"}], "tests": 3, "seconds": 1, **results[len(measured) - 1]})
+    for _ in range(3):
+        mutation.measure_addons({}, ["shop"], "19")
+    assert len(measured) == 2  # the result of the older jsa (browser_tests) is replaced, the new one is kept
+    assert "⚠️ 1 test skipped (Chrome executable not found, see jsa doctor): TestTour.test_a" in capsys.readouterr().out
+    section = report_html._addon_mutation("shop", mutation.load("shop"), {})
+    assert ("1 test skipped (Chrome executable not found), what only they check counts as not noticed: "
+            "<code>TestTour.test_a</code>") in section
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the driver copies its process (fork)")
+def test_a_stuck_copy_is_stopped_with_the_browser_it_started(monkeypatch):
+    import subprocess
+    import time
+    monkeypatch.setitem(sys.modules, "jsa_mutant_switch", types.SimpleNamespace(REC=None, ACTIVE=0))
+    from jsa.structure import mutation_driver as driver
+    database = types.SimpleNamespace(close_all=lambda: None)
+    browsers = lambda: subprocess.run(["pgrep", "-f", "sleep 61.7"], capture_output=True, text=True).stdout.split()
+
+    def test(ends):
+        subprocess.Popen(["sleep", "61.7"])
+        if not ends:
+            time.sleep(60)
+        return browsers()
+
+    assert driver.in_child(lambda: test(False), 1, database) == ("timeout", None)
+    status, running = driver.in_child(lambda: test(True), 10, database)
+    assert status == "ok" and len(running) == 1  # the one of the copy that ended; the first one was already stopped
+    time.sleep(0.2)
+    assert browsers() == []
+    assert driver.in_child(lambda: 1 / 0, 10, database)[0] == "crash"

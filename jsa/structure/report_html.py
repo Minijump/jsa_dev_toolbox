@@ -108,7 +108,9 @@ def _tests_html(entry: dict, newly: int = 0) -> str:
         main = f'<span class="st good"><b>✔</b>{tests} passed</span>'
     else:
         main = '<span class="st muted"><b>○</b>no tests</span>'
-    return main + line
+    skipped = len(entry.get('skipped') or {})
+    return main + line + (f'<span class="whole" title="Not run, not counted: why in the details">{skipped} skipped</span>'
+                          if skipped else '')
 
 
 def _tip(entry: dict, mutation: Optional[dict] = None, outdated: bool = False) -> str:
@@ -174,7 +176,7 @@ def _tiles(summary: dict, old: Optional[dict], earlier: list[dict] = (), enterpr
          "tests. Whole: all the addons installed and tested together"),
         ("Tests passed", f"{passed:,} / {summary['tests']:,}" if summary['tests'] else "–",
          [with_change(f"{summary['failed']} failed", measure('failed', short=True)), whole('failed_whole', "{} failed")],
-         "Per module; whole: the tests failing with all the addons installed together"),
+         "Per module, the skipped tests not counted; whole: the tests failing with all the addons installed together"),
         ("Not installable", f"{summary['not_installable']}", [measure('not_installable'), whole('not_installable_whole', "{}")],
          "Per module (alone with its dependencies); whole: with all the addons"),
         ("Enterprise dependencies", "–" if enterprise is None else f"{enterprise}",
@@ -316,6 +318,9 @@ def _detail(name: str, entry: dict, state: dict, used_by: list[str], enterprise:
         parts.append(f"<h3>Why it is not installable</h3>{E(entry['note'])}")
     if entry.get('failed'):
         parts.append("<h3>Failed tests</h3><ul>" + "".join(f"<li><code>{E(t)}</code></li>" for t in entry['failed']) + "</ul>")
+    if entry.get('skipped'):
+        parts.append("<h3>Skipped tests</h3><ul>" + "".join(
+            f"<li><code>{E(t)}</code>: {E(why)}</li>" for t, why in entry['skipped'].items()) + "</ul>")
     whole, failed = entry.get('whole') or {}, entry.get('failed') or []
     if whole.get('coverage') == NOT_INSTALLABLE and entry.get('coverage') != NOT_INSTALLABLE:
         parts.append(f"<h3>With all the addons (whole)</h3>Cannot be installed with them: {E(whole.get('note') or 'see the log')}")
@@ -567,7 +572,11 @@ def _addon_mutation(name: str, result: Optional[dict], reviewed: dict, outdated:
     done = [m for m in survivors if m['id'] in reviewed]
     when = E(str(result.get('date', ''))[:16].replace('T', ' '))
     notes = []
-    if result.get('browser_tests'):
+    for why in sorted(set(result.get('skipped', {}).values())):
+        tests = [t for t, reason in result['skipped'].items() if reason == why]
+        notes.append(f"{plural(len(tests), 'test')} skipped ({E(why)}), what only they check counts as not noticed: "
+                     + ", ".join(f"<code>{E(t)}</code>" for t in tests))
+    if result.get('browser_tests'):  # measured by jsa 0.54 or older
         notes.append(f"{plural(result['browser_tests'], 'browser test')} (tours) not run: what only they check counts as not "
                      "noticed")
     if result.get('left_out'):

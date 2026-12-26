@@ -52,8 +52,9 @@ def too_old(version: str) -> bool:
 class Result:
     coverage: int  # percentage, NOT_INSTALLABLE or NO_REPORT
     note: str = ""  # why the addon could not be installed
-    tests: int = 0  # tests run
+    tests: int = 0  # tests run, without those skipped
     failed: list[str] = field(default_factory=list)  # names of the failed or errored tests
+    skipped: dict[str, str] = field(default_factory=dict)  # {test: why Odoo skipped it}
     statements: int = 0  # lines + branches measured
     covered: int = 0
     files: dict[str, str] = field(default_factory=dict)  # {file with uncovered lines: "12-15, 40"}
@@ -209,7 +210,8 @@ def results_of(runner: OdooRunner, db: str, info: LogInfo, addons: dict[str, Pat
                measure: bool = True) -> dict[str, Result]:
     coverage = module_coverage(runner.coverage_json() if measure else {}, addons)
     installed = runner.installed(db, addons)
-    return {name: Result(**coverage[name], tests=info.tests[name], failed=info.failed_tests.get(name, []))
+    return {name: Result(**coverage[name], tests=info.tests[name], failed=info.failed_tests.get(name, []),
+                         skipped=info.skipped_tests.get(name, {}))
             if name in installed else Result(NOT_INSTALLABLE, note="not installed (dependency missing from the addons path?)")
             for name in addons}
 
@@ -317,7 +319,8 @@ def describe(result: Result) -> str:
     if result.coverage == NOT_INSTALLABLE:
         return f"could not install ({result.note})" if result.note else "could not install"
     text = "no python to measure" if result.coverage == NO_REPORT else f"{result.coverage}% coverage"
-    return f"{text}, {result.tests} test(s)" + (f", {result.failures} failed" if result.failures else "")
+    return (f"{text}, {result.tests} test(s)" + (f", {result.failures} failed" if result.failures else "")
+            + (f", {len(result.skipped)} skipped" if result.skipped else ""))
 
 
 def measure(addons: dict[str, Path], graph: DependencyGraph, profile: dict, mode: str, log_file: Path, *,

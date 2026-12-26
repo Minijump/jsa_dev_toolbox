@@ -2,6 +2,7 @@
 import os
 import queue
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -15,13 +16,18 @@ from typing import Callable, Iterator, Optional
 import typer
 
 from . import config, pg
-from .ui import Board, StatusLine, duration
+from .ui import Board, StatusLine, duration, plural
 
 LOADING_RE = re.compile(r"odoo\.modules\.loading: Loading module (\w+) \((\d+)/(\d+)\)")
 TEST_START_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: Starting (\S+)")
 TEST_FAIL_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: (?:FAIL|ERROR): (\S+)")
 # a test class whose setUpClass (or tearDownClass) failed: none of its tests ran. Logged by Odoo's test suite
 CLASS_FAIL_RE = re.compile(r"odoo\.tests\.suite: (?:FAIL|ERROR): (setUpClass|tearDownClass) \(odoo\.addons\.(\w+)\.\S*?(\w+)\)")
+# a test skipped (after its "Starting" line), a class skipped by its setUpClass (none of its tests starts)
+TEST_SKIP_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: skipped (\w+\.\w+) : (.*)")
+CLASS_SKIP_RE = re.compile(r"odoo\.tests\.suite: skipped setUpClass \(odoo\.addons\.(\w+)\.\S*?(\w+)\) : (.*)")
+BROWSER_RE = re.compile(r"websocket-client|chrome", re.IGNORECASE)  # why Odoo skips a tour: it cannot run a browser
+BROWSERS = ('google-chrome', 'chromium', 'chromium-browser', 'google-chrome-stable')  # those Odoo looks for, in order
 # written by odoo_time_limit.py when a test class starts or ends: what runs when no "Starting" line says it
 CLASS_STEP_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: jsa: (setUpClass|tearDownClass) (\w+)(?:: (.*))?")
 TESTS_END_RE = re.compile(r"odoo\.service\.server: \d+ post-tests in|when loading database|Initiating shutdown")
@@ -50,8 +56,9 @@ class Stuck:
 class LogInfo:
     """What Odoo's log says about an install (and the tests run with it)."""
     loaded: list[str] = field(default_factory=list)  # modules in loading order
-    tests: Counter = field(default_factory=Counter)  # tests run per module
+    tests: Counter = field(default_factory=Counter)  # tests run per module, without those skipped
     failed_tests: dict[str, list[str]] = field(default_factory=dict)  # failed test names per module
+    skipped_tests: dict[str, dict[str, str]] = field(default_factory=dict)  # {module: {test: why}}
     registry_failed: bool = False  # Odoo reported that a module failed to install
     crashed: bool = False  # odoo-bin failed without that message
     testing: Optional[str] = None  # the module whose tests run
@@ -80,6 +87,17 @@ class LogInfo:
         m = TEST_FAIL_RE.search(line)
         if m:
             self.fail(m.group(1), m.group(2))
+        m = TEST_SKIP_RE.search(line)
+        if m:
+            module, test, why = m.groups()
+            if test not in self.skipped_tests.setdefault(module, {}):
+                self.skipped_tests[module][test] = why.strip()
+                self.tests[module] -= 1  # it was counted when it started
+        m = CLASS_SKIP_RE.search(line)
+        if m:
+            module, test_class, why = m.groups()
+            for test in self.class_tests.get((module, test_class), ["setUpClass"]):
+                self.skipped_tests.setdefault(module, {})[f"{test_class}.{test}"] = why.strip()
         m = CLASS_FAIL_RE.search(line)
         if m:  # counted as a test too: the tests passed are the tests minus the failed ones
             self.tests[m.group(2)] += 1
@@ -126,6 +144,23 @@ def failure_words(info: LogInfo) -> tuple[str, str]:
 
 def why_it_failed(info: LogInfo) -> str:
     return failure_words(info)[0]
+
+
+def skipped_lines(skipped: dict[str, str]) -> Iterator[str]:
+    """What to say of skipped tests ({test: why}), a line per reason; the tours need Chrome: 'jsa doctor' says it."""
+    for why in sorted(set(skipped.values())):
+        tests = [test for test, reason in skipped.items() if reason == why]
+        lacking = BROWSER_RE.search(why)
+        yield (f"{'⚠️' if lacking else 'ℹ️'} {plural(len(tests), 'test')} skipped ({why or 'no reason given'}"
+               f"{', see jsa doctor' if lacking else ''}): {', '.join(tests)}")
+
+
+def browser() -> Optional[str]:
+    """The browser Odoo runs the tours in, found like Odoo finds it (17 and 19: _find_executable). None: it skips them."""
+    chosen = os.environ.get('ODOO_BROWSER_BIN')
+    if chosen and os.path.exists(chosen):
+        return chosen
+    return next((path for path in map(shutil.which, BROWSERS) if path), None)
 
 
 def record_skipped(info: LogInfo, skipped: list[Stuck]):
