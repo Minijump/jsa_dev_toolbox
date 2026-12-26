@@ -523,15 +523,19 @@ def mutation_score_all(result: dict) -> Optional[int]:
     return round(100 * counts['killed'] / total) if total else None
 
 
+def change_words(mutant: dict, code) -> str:
+    """'move._post() is removed', its code written by `code` (HTML in the report, backticks in the terminal)."""
+    short = lambda text: code(text if len(text) <= 160 else text[:159] + "…")
+    if mutant.get('op') in REMOVALS:
+        return f"{short(mutant['original'])} is removed"
+    if mutant.get('op') == "empty return":  # mutants.emptied: no records, 0, []
+        return f"{short(mutant['original'])} is returned {'as 0' if mutant['mutated'] == '0' else 'empty'}"
+    return f"{short(mutant['original'])} becomes {short(mutant['mutated'])}"
+
+
 def _change_html(mutant: dict) -> str:
     """'If <code>move._post()</code> is removed, no test fails.'"""
-    short = lambda text: E(text if len(text) <= 160 else text[:159] + "…")
-    if mutant.get('op') in REMOVALS:
-        return f"If <code>{short(mutant['original'])}</code> is removed, no test fails."
-    if mutant.get('op') == "empty return":  # mutants.emptied: no records, 0, []
-        return (f"If <code>{short(mutant['original'])}</code> is returned "
-                f"{'as 0' if mutant['mutated'] == '0' else 'empty'}, no test fails.")
-    return f"If <code>{short(mutant['original'])}</code> becomes <code>{short(mutant['mutated'])}</code>, no test fails."
+    return f"If {change_words(mutant, lambda text: f'<code>{E(text)}</code>')}, no test fails."
 
 
 def mutation_entry(addon: str, mutant: dict) -> str:

@@ -35,7 +35,7 @@ from ..core import config, odoo, ui
 from ..core.addons import (DependencyGraph, files_digest, find_addons, only_addons, read_manifests,
                            standard_depends)
 from ..core.pg import copy_database, createdb, drop_database
-from . import codebase, mutants, report, report_html
+from . import codebase, mutants, report, report_html, security
 
 MUTANTS_SCRIPT = Path(__file__).with_name("mutants.py")
 DRIVER = Path(__file__).with_name("mutation_driver.py")
@@ -320,6 +320,8 @@ def mutation(
     measure_all: bool = typer.Option(False, "--all", "-a", help="Measure again the addons that did not change"),
     scope: Optional[str] = typer.Option(None, "--addons", help="Instead of naming them: 'measured' (the addons jsa "
                                         "mutation already measured) or 'all' (every addon)"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="List here the changes no test notices (also those of "
+                                 "an addon that did not change, from its last measure), then the summary"),
 ):
     """Find what the tests of critical addons run without checking it (mutation testing): each small change of their
     code that no test notices is listed in the report. Linux only (WSL)."""
@@ -327,7 +329,7 @@ def mutation(
     conf = config.load_config()
     names = addons_of(conf, names, scope)
     profile = profile or codebase.profile_of_addons(conf, config.addons_roots(conf))
-    failed = measure_addons(conf, names, profile, workers, measure_all)
+    failed = measure_addons(conf, names, profile, workers, measure_all, verbose)
     codebase.analyse(conf, config.addons_roots(conf), config.ANALYSIS_DIR, overview=False)  # mutation lines only
     typer.echo(f"✅ Report updated, with the changes not noticed: {config.ANALYSIS_DIR / report.REPORT_FILE} "
                "(open it with: jsa report)")
@@ -335,10 +337,14 @@ def mutation(
         raise typer.Exit(code=1)
 
 
-def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0, measure_all: bool = False) -> list[str]:
+def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0, measure_all: bool = False,
+                   verbose: bool = False) -> list[str]:
     """Mutation testing of the addons `names` with the profile named `profile` (those unchanged since their last
-    measure kept, unless measure_all); no report (the caller makes it). Returns the addons that could not be
-    measured."""
+    measure kept, unless measure_all); no report (the caller makes it). `verbose`: the changes no test notices listed
+    before the summary of each addon; the summaries again at the end when there are several. Returns the addons that
+    could not be measured."""
+    reviewed = security.load_reviewed(config.REVIEWED_FILE, 'mutation')  # a mistake there stops before anything runs
+    summaries = []
     chosen = settings(conf)
     roots = config.addons_roots(conf)
     found = find_addons(roots)
@@ -367,6 +373,10 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
             if previous.get('code') != code[name]:  # measured by jsa 0.46 or older: its code was not recorded
                 (results_dir() / f"{name}.json").write_text(json.dumps({**previous, 'code': code[name]}, indent=1),
                                                             encoding="utf-8")
+            if verbose and previous.get('mutants'):
+                show_survivors(name, previous, reviewed)
+                summaries.append(summary(name, previous))
+                typer.echo(summaries[-1])
             continue
         typer.echo(f"🧬 {name}: mutation testing with profile '{profile}', {workers} worker(s)")
         result = measure(name, addons, graph, odoo_profile, chosen['skip'], workers, time_limit)
@@ -384,16 +394,46 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
         if not result['mutants']:  # kept like any result: not made again while the addon does not change
             typer.echo(f"ℹ️ {name}: {NOTHING_TO_CHANGE}, no score")
             continue
-        value = report_html.mutation_score(result)
-        typer.echo(f"{'✅' if not counts['survived'] else '🔎'} {name}: {counts['killed']} change(s) noticed by the tests, "
-                   f"{counts['survived']} not noticed, {counts['not reached']} not reached by any test"
-                   + (f": score {value}%" if value is not None else "") + f" ({ui.duration(result['seconds'])})")
+        if verbose:
+            show_survivors(name, result, reviewed)
+        summaries.append(f"{summary(name, result)} ({ui.duration(result['seconds'])})")
+        typer.echo(summaries[-1])
         if result.get('browser_tests'):
             typer.echo(f"   ℹ️ {result['browser_tests']} browser test(s) (tours) not run: what only they check counts as "
                        "not noticed")
         if result.get('left_out'):
             typer.echo(f"   ⚠️ left out (failing or flaky without any change): {', '.join(result['left_out'])}")
+    if verbose and len(summaries) > 1:
+        typer.echo("\n" + "\n".join(summaries))
     return failed
+
+
+def summary(name: str, result: dict) -> str:
+    counts, value = report_html.mutation_counts(result), report_html.mutation_score(result)
+    return (f"{'✅' if not counts['survived'] else '🔎'} {name}: {counts['killed']} change(s) noticed by the tests, "
+            f"{counts['survived']} not noticed, {counts['not reached']} not reached by any test"
+            + (f": score {value}%" if value is not None else ""))
+
+
+def show_survivors(name: str, result: dict, reviewed: dict):
+    """The changes no test notices, by file, worded like the report, with their id for reviewed.toml; those already
+    reviewed are only counted."""
+    survivors = [m for m in result['mutants'] if m.get('status') == 'survived']
+    to_review = sorted((m for m in survivors if m['id'] not in reviewed), key=lambda m: (m['file'], m['line']))
+    if to_review:
+        typer.echo(f"\n🔎 {name}: no test fails if... (between brackets: the id for reviewed.toml)")
+    file = None
+    for mutant in to_review:
+        if mutant['file'] != file:
+            file = mutant['file']
+            typer.echo(f"   {file}")
+        words = report_html.change_words(mutant, lambda text: f"`{' '.join(text.split())}`")
+        typer.echo(f"   {'new' if mutant.get('new') else '':<3} {mutant['line']:>5}  {mutant['function']}: {words}  "
+                   f"[{mutant['id']}]")
+    if len(survivors) > len(to_review):
+        typer.echo(f"   {len(survivors) - len(to_review)} reviewed in reviewed.toml, not listed")
+    if survivors:
+        typer.echo("")
 
 
 def register(app: typer.Typer):

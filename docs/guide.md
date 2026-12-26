@@ -414,6 +414,19 @@ report: "If `move._post()` is removed, no test fails". Meant for your critical a
 `config.toml` when none is given); Linux only (WSL). Many at once: `jsa mutation --addons measured` (those it already
 measured) or `--addons all`, or with the report: `jsa structure -c --mutation measured` (mutation testing first, then
 one report).
+- In the terminal: `jsa mutation <addon> -v` lists the changes no test notices, then the summary, to work on an addon
+  without opening the report:
+  ```
+  🔎 acme_sale: no test fails if... (between brackets: the id for reviewed.toml)
+     models/sale_order.py
+     new    45  SaleOrder._compute_margin: `line.price > line.cost` becomes `line.price <= line.cost`  [83a4f05145]
+            52  SaleOrder.action_confirm: `move._post()` is removed  [5fd998aed7]
+
+  🔎 acme_sale: 41 change(s) noticed by the tests, 2 not noticed, 3 not reached by any test: score 95% (2m10s)
+  ```
+  `new`: not in the previous result of the addon. Those reviewed in `reviewed.toml` are only counted. An addon that did
+  not change is not measured again: its last list is shown, in seconds. The code no test reaches is not listed: `jsa
+  coverage <addon>` shows it. With several addons, their summaries are together at the end.
 - Out of date: a result is shown only on the code it was measured on (the addon and the custom addons it depends on,
   like the coverage). When that code changed (another branch, a commit), the report shows no score for it and says
   it is out of date (in its Mutation column and its line); the result is kept, and shown again once measured again or when the code is back (the branch it

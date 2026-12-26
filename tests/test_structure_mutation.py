@@ -472,3 +472,44 @@ def test_an_addon_with_nothing_to_change_is_measured_and_kept(tmp_path, monkeypa
     section = report_html._addon_mutation("plain", result, {})
     assert "Nothing to change in its code: jsa only changes the code inside functions." in section
     assert '<span class="hnote">nothing to change · <button' in section and "Every change the tests reach" not in section
+
+
+def test_verbose_lists_the_changes_no_test_notices_then_the_summary(tmp_path, monkeypatch, capsys):
+    for name in ("acme", "other"):
+        (tmp_path / "roots" / name).mkdir(parents=True)
+        (tmp_path / "roots" / name / "__manifest__.py").write_text("{'depends': ['base']}")
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "out")
+    monkeypatch.setattr(config, "REVIEWED_FILE", tmp_path / "reviewed.toml")
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path / "roots"])
+    monkeypatch.setattr(config, "load_profile", lambda name, conf: {})
+    monkeypatch.setattr(mutation, "standard_depends", lambda profile: {"base": []})
+    monkeypatch.setattr(mutation.odoo, "source_version", lambda profile: "odoo")
+    monkeypatch.setattr(mutation.odoo, "major_version", lambda profile: 19)
+    (tmp_path / "reviewed.toml").write_text('[[mutation]]\nid = "ccc"\nreason = "same result"\n')
+    change = lambda id_, line, op, original, mutated, status="survived": {
+        "id": id_, "file": "models/sale.py", "line": line, "function": "Sale.f", "op": op, "original": original,
+        "mutated": mutated, "status": status}
+    found = [change("bbb", 9, "remove call", "self.post(\n    1)", ""), change("aaa", 4, "comparison", "a > b", "a <= b"),
+             change("ccc", 5, "number", "1", "2"), change("ddd", 6, "number", "3", "4", "killed"),
+             change("eee", 7, "number", "5", "6", "not reached")]
+    monkeypatch.setattr(mutation, "measure", lambda *a: {"mutants": [dict(m) for m in found], "tests": 3, "seconds": 65})
+
+    mutation.measure_addons({}, ["acme"], "19")
+    quiet = capsys.readouterr().out
+    assert "a <= b" not in quiet and "1 change(s) noticed by the tests, 3 not noticed, 1 not reached" in quiet
+    # unchanged: its last result listed, nothing measured; a summary only once
+    mutation.measure_addons({}, ["acme"], "19", verbose=True)
+    out = capsys.readouterr().out
+    assert "♻️ acme" in out and out.count("score 25%") == 1
+    lines = out.splitlines()
+    first = next(i for i, line in enumerate(lines) if "no test fails if" in line)
+    assert lines[first + 1:first + 7] == [
+        "   models/sale.py",
+        "           4  Sale.f: `a > b` becomes `a <= b`  [aaa]",
+        "           9  Sale.f: `self.post( 1)` is removed  [bbb]",
+        "   1 reviewed in reviewed.toml, not listed", "",
+        "🔎 acme: 1 change(s) noticed by the tests, 3 not noticed, 1 not reached by any test: score 25%"]
+    # several addons: the summaries together at the end
+    mutation.measure_addons({}, ["acme", "other"], "19", verbose=True)
+    end = capsys.readouterr().out.rstrip().splitlines()[-2:]
+    assert end[0].startswith("🔎 acme: ") and end[1].startswith("🔎 other: ") and end[1].endswith("(1m05s)")
