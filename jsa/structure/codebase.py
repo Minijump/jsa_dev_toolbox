@@ -83,7 +83,7 @@ REPORT_KEYS = ('trends', 'trends_open', 'measures')
 
 def trends_from_config(conf: dict, measures: list[Measure]) -> dict:
     """[report] trends (the charts shown, in this order) and trends_open (unfolded at first) of config.toml; the keys
-    left out keep their default (every chart; coverage and lines of code unfolded). A mistake stops the command."""
+    left out keep their default (every chart; TRENDS_OPEN unfolded). A mistake stops the command."""
     def refuse(why: str):
         typer.echo(f"❌ config.toml: [report] {why}")
         raise typer.Exit(code=1)

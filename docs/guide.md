@@ -202,10 +202,12 @@ about an addon is in its line), the dependency graph, then the trends.
 
 ![Dependency graph](images/report_graph.png)
 
-- **Trends**, at the end, commit after commit, one chart under the other: coverage and lines of code open, the others folded
+- **Trends**, at the end, commit after commit, one chart under the other: coverage, mutation score (once
+  `jsa backfill --mutation` was used) and lines of code open, the others folded
   (tests, failed tests, security findings to review, addons not installable, addons without tests, addons, enterprise
   dependencies, your own measures), each titled with its last value. Coverage, failed tests and addons not
-  installable have two lines: per module, and whole (dashed). Each chart is zoomed on its values (coverage going from
+  installable have two lines: per module, and whole (dashed); the mutation score too: of all the changes, and of those
+  the tests reach (dashed). Each chart is zoomed on its values (coverage going from
   80% to 82% shows); its button "Axis from 0" draws it from 0 instead. Each point is a commit recorded with
   `jsa backfill` (below), placed at its date: the x axis is at scale, a month without a recorded commit is a
   gap, a few dates are written along it; only the commits of your current branch are drawn (the others are
@@ -229,12 +231,26 @@ recorded is skipped, so a backfill that stopped goes on where it was, and a comm
 charts follow the dates) is the only one measured; to measure one again, delete its file. `backfill.toml` decides what
 the history holds: a commit taken out of it is forgotten (`--dry-run` says how many), the event of a commit follows
 the file. A measure added to `config.toml` (`[[report.measures]]`) is counted on the commits already recorded, in
-seconds: their code only, no install, no test. Each commit is a full measure: count hours for many commits. Needs all the `addons_roots` in one
+seconds: their code only, no install, no test. Each commit is a full measure: count hours for many commits. The mutation testing is not part of it: it is
+only made with `jsa backfill --mutation` (below). Needs all the `addons_roots` in one
 git repository. In a terminal, a block stays at the bottom while the messages scroll above it: which measure of how
 many (which commit, time elapsed and left), what Odoo does (the addon, its tests so far) and the test that
 runs, with how long it has been running.
 
-**Which charts.** By default every chart is shown (your measures last), coverage and lines of code unfolded. To
+**The mutation score of the commits.** `jsa backfill --mutation` also runs the mutation testing (`jsa mutation`) on each
+commit of `backfill.toml`, those already recorded included (their coverage is not measured again), and the trend gets
+the chart "Mutation score", all the addons together. The addons measured: `[mutation] addons` of `config.toml` (those
+that exist in the commit), else every addon. It is long, a few minutes per addon and per commit: `jsa backfill
+--mutation --dry-run` says how many addons there are to measure, and a short `[mutation] addons` list makes it much
+faster. An addon whose code (and the code of the custom addons it depends on) is the same in several commits is
+measured once, and not at all when `jsa mutation` already measured that code. Each addon is saved as soon as it is
+measured: Ctrl-C, then the same command goes on; a commit is drawn once all its addons are there. An addon that cannot
+be installed counts as changes no test notices, like its coverage counts as 0%. An addon that could not be measured is
+named at the end and left out of the score; the next `jsa backfill --mutation` tries it again.
+Without `--mutation`, nothing of this runs, and a new commit has no point on that chart until you use it.
+
+**Which charts.** By default every chart is shown (your measures last), coverage, mutation score and lines of code
+unfolded. To
 choose, in `config.toml`:
 ```toml
 [report]
@@ -242,7 +258,7 @@ trends = ["coverage", "loc", "tests", "TODO comments"]  # the charts shown
 trends_open = ["TODO comments", "coverage"]             # unfolded at first
 ```
 The unfolded charts come first, in the order of `trends_open`, then the folded ones in the order of `trends`.
-The charts: `coverage`, `loc` (lines of code), `tests`, `failed`, `security`, `not_installable`, `no_tests`,
+The charts: `coverage`, `mutation`, `loc` (lines of code), `tests`, `failed`, `security`, `not_installable`, `no_tests`,
 `addons`, `enterprise`, and the labels of your measures. Either key can be left out (it keeps its default).
 
 ![Trends](images/report_trend.png)

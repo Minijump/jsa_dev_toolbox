@@ -16,7 +16,8 @@ addons_roots = [
 
 # The trend charts of the report of 'jsa structure': those shown, and those unfolded at first. The unfolded ones come
 # first, in the order of trends_open, then the folded ones in the order of trends. Default: all of them (your
-# measures last), coverage and lines of code unfolded. The charts: coverage, loc (lines of code), tests, failed,
+# measures last), coverage, mutation score and lines of code unfolded. The charts: coverage, mutation (the mutation
+# score, once 'jsa backfill --mutation' was used), loc (lines of code), tests, failed, security,
 # not_installable, no_tests, addons, enterprise, and the labels of your measures (below).
 #   [report]
 #   trends = ["coverage", "loc", "tests", "TODO comments"]

@@ -349,7 +349,7 @@ def test_charts_shown_and_unfolded_chosen_in_config(capsys):
     page = report_html._trend([_run(1, 60.0, 12000), _run(3, 62.0, 12480)], choice=choose({"trends_open": ["tests"]}))
     assert 'data-chart="tests" open>' in page and 'data-chart="coverage">' in page and 'data-chart="loc">' in page
     assert report_html._trend([_run(1, 60.0, 12000), _run(3, 62.0, 12480)], choice={"trends": []}) == ""
-    for wrong, why in (({"trends": ["coverag"]}, "no chart named 'coverag'. The charts: coverage, loc,"),
+    for wrong, why in (({"trends": ["coverag"]}, "no chart named 'coverag'. The charts: coverage, mutation, loc,"),
                        ({"trends_open": "coverage"}, "trends_open must be a list of chart names"),
                        ({"trend": ["coverage"]}, "has the key(s) trend, which do not exist"),
                        ({"trends": ["coverage"], "trends_open": ["loc"]}, "trends_open lists 'loc', which trends does not show")):

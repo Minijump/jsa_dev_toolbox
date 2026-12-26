@@ -534,6 +534,27 @@ def mutation_score_all(result: dict) -> Optional[int]:
     return round(100 * counts['killed'] / total) if total else None
 
 
+def run_mutation(run: dict) -> Optional[tuple[float, Optional[float]]]:
+    """The mutation scores of a recorded commit (jsa backfill --mutation), all its addons together: of all the changes,
+    of those the tests reach. None when it has none, not all of it yet, or made by other rules (not comparable)."""
+    measured = run.get('mutation') or {}
+    if not measured.get('done') or measured.get('rules') != mutants.RULES_VERSION:
+        return None
+    count = lambda status: sum(entry.get(status, 0) for entry in measured['addons'].values())
+    killed, reached = count('killed'), count('killed') + count('survived')
+    total = reached + count('not reached')
+    return (round(100 * killed / total, 1), round(100 * killed / reached, 1) if reached else None) if total else None
+
+
+def _mutation_detail(run: dict) -> str:
+    """'12 addons, 430 changes' (tooltip of a point of the mutation chart)."""
+    addons = run['mutation']['addons'].values()
+    failed = sum(1 for entry in addons if entry.get('failed'))
+    changes = sum(entry.get(status, 0) for entry in addons for status in ('killed', 'survived', 'not reached'))
+    return (f"{plural(len(addons) - failed, 'addon')}, {plural(changes, 'change')}"
+            + (f" ({plural(failed, 'addon')} not measured)" if failed else ""))
+
+
 def change_words(mutant: dict, code) -> str:
     """'move._post() is removed', its code written by `code` (HTML in the report, backticks in the terminal)."""
     short = lambda text: code(text if len(text) <= 160 else text[:159] + "…")
@@ -897,6 +918,7 @@ def zoomed_axis(values: list[float], whole: bool = False) -> tuple[float, float,
 
 
 LINES = ("per module", "whole")  # the two lines of a chart measured both ways
+MUTATION_LINES = ("of all the changes", "of those the tests reach")  # those of the mutation score
 
 
 def line_chart(title: str, points: list[tuple], unit: str = "", y_max: Optional[float] = None,
@@ -970,6 +992,7 @@ def line_chart(title: str, points: list[tuple], unit: str = "", y_max: Optional[
 # show), its axis from 0 one click away (the user, 2026-11-24)
 TREND_CHARTS = (
     ('coverage', "Coverage", "%", True),
+    ('mutation', "Mutation score", "%", False),
     ('loc', "Lines of code", "", False),
     ('tests', "Tests", "", False),
     ('failed', "Failed tests", "", True),
@@ -979,7 +1002,7 @@ TREND_CHARTS = (
     ('addons', "Addons", "", False),
     ('enterprise', "Enterprise dependencies", "", False),
 )
-TRENDS_OPEN = ('coverage', 'loc')  # unfolded at first, unless [report] trends_open of config.toml says otherwise
+TRENDS_OPEN = ('coverage', 'mutation', 'loc')  # unfolded at first, unless [report] trends_open of config.toml says otherwise
 
 
 def code_date(run: dict):
@@ -1002,7 +1025,7 @@ def event_positions(dates: list, events: list[dict]) -> list[tuple[float, str]]:
 
 
 def _trend_section(key: str, title: str, unit: str, is_open: bool, runs: list[dict], events: list[dict],
-                   value_of, custom: bool = False, detail=None, names: tuple = ()) -> str:
+                   value_of, custom: bool = False, detail=None, names: tuple = (), later: str = "counted on the recorded commits by the next jsa backfill") -> str:
     """One chart in its foldable section, titled with its last value. The runs are in the order of their code_date.
     Drawn twice: zoomed on its values (shown) and from 0 (class 'full'), a button swaps them (class 'from0' on the
     section, see JS). custom: a chart said to come later when no run recorded it yet (a measure of config.toml, the
@@ -1012,8 +1035,8 @@ def _trend_section(key: str, title: str, unit: str, is_open: bool, runs: list[di
     points = [(r, value_of(r)) for r in runs if has(value_of(r))]
     head = f'<details class="trend" data-chart="{key}"{" open" if is_open else ""}><summary><span class="tname">{E(title)}</span>'
     if not points:
-        return (head + '<span class="tnow">–</span><span class="tnote">counted on the recorded commits by the next jsa backfill</span>'
-                       '</summary></details>') if custom else ""
+        return (head + '<span class="tnow">–</span><span class="tnote">'
+                       f'{later}</span></summary></details>') if custom else ""
     label = lambda r: str(r.get('code_date') or r.get('date', ''))[:16].replace('T', ' ')
     if names:  # the last value of each line: per module in the title, whole next to it
         last = [next((v[n] for _, v in reversed(points) if v[n] is not None), None) for n in range(len(names))]
@@ -1082,7 +1105,7 @@ def _trend(runs: list[dict], events: list[dict] = (), measures: list[str] = (), 
     branches), on the same charts whatever their Odoo version (a dashed line where it changes); coverage, failed
     tests and not installable addons have two lines, per module and whole. `events`: {date, event} (backfill.toml).
     `measures`: the labels of [[report.measures]]. `choice`: [report] trends (the charts shown: by default all, the
-    measures last) and trends_open (unfolded at first: by default coverage and lines of code). The unfolded charts
+    measures last) and trends_open (unfolded at first: by default TRENDS_OPEN). The unfolded charts
     come first in the order of trends_open, then the others in the order of trends. `reviewed`: the security findings
     found fine (reviewed.toml): the security chart counts the others, in every run."""
     choice, reviewed = choice or {}, reviewed or {}
@@ -1112,6 +1135,11 @@ def _trend(runs: list[dict], events: list[dict] = (), measures: list[str] = (), 
             return _trend_section(name, title, unit, name in unfolded, runs, events,
                                   lambda r: open_findings(r, reviewed, off), custom=True,
                                   detail=lambda r: _findings_detail(r, reviewed, off))
+        if name == 'mutation':  # only when jsa backfill --mutation was used
+            title, unit, _ = builtin[name]
+            return _trend_section(name, title, unit, name in unfolded, runs, events, lambda r: run_mutation(r) or (None, None),
+                                  custom=any(r.get('mutation') for r in runs), detail=_mutation_detail, names=MUTATION_LINES,
+                                  later="measured on the recorded commits by the next jsa backfill --mutation")
         if name in builtin:
             title, unit, both = builtin[name]
             if both:
@@ -1134,7 +1162,9 @@ def _trend(runs: list[dict], events: list[dict] = (), measures: list[str] = (), 
             + f'<p class="meta" style="margin:8px 0 0">One point per recorded commit of this branch, at its date, every '
             'Odoo version together (a dashed line where it changes). Two lines for what is measured both ways: '
             '<strong>per module</strong> (each addon alone with its dependencies, its own tests) and <strong>whole</strong> '
-            '(all the addons installed and tested together, like production). Click a title to fold or unfold its chart. '
+            '(all the addons installed and tested together, like production). '
+            + ('The mutation score is the share of the changes of the code that the tests notice, all the addons together. '
+               if any(r.get('mutation') for r in runs) else '') + 'Click a title to fold or unfold its chart. '
             f'Each chart is zoomed on its values: "Axis from 0" draws it from 0. {how} To forget a commit, take it out of '
             '<code>backfill.toml</code>.</p>')
 

@@ -128,6 +128,29 @@ def mark_new(mutants: list[dict], previous: dict):
                 mutant['new'] = True
 
 
+class Addons:
+    """The custom addons of some folders (the user's checkout, or a commit: jsa backfill --mutation), and what decides
+    that the result of one still holds (`key`)."""
+
+    def __init__(self, roots: list[Path], profile: dict, skip: list[str], warn: bool = True):
+        found = find_addons(roots)
+        manifests = read_manifests(found, warn=warn)
+        self.profile, self.skip = profile, skip
+        self.paths = {a.name: a for a in found if a.name in manifests}
+        self.installable = [name for name in sorted(manifests) if manifests[name].get('installable', True)]
+        self.graph = DependencyGraph({**standard_depends(profile), **{n: m.get('depends', []) for n, m in manifests.items()}},
+                                     custom=self.paths)
+        self.own = {name: files_digest(path) for name, path in self.paths.items()}
+        self.version = odoo.source_version(profile)
+
+    def key(self, name: str) -> str:
+        return fingerprint(name, self.own, self.graph, self.version, self.skip)
+
+
+def default_workers() -> int:
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
 def test_tags(module: str, tests: list[str]) -> str:
     """--test-tags of some tests: odoo.addons.m.tests.test_x.TestX.test_a -> /m:TestX.test_a."""
     return ",".join(f"/{module}:{'.'.join(name.split('.')[-2:])}" for name in tests)
@@ -140,13 +163,15 @@ def python_script(profile: dict, script: Path, *args: str, env: dict, cwd: Path,
 # ---------- one addon ----------
 
 def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile: dict, skip: list[str], workers: int,
-            time_limit: float) -> Optional[dict]:
-    """The mutants of an addon, run. None when it could not be measured (said why)."""
+            time_limit: float, logs: Optional[Path] = None) -> Optional[dict]:
+    """The mutants of an addon, run. None when it could not be measured (said why); when it cannot be installed (said
+    too), its mutants, reached by no test, and 'not_installed'. `logs`: the folder of Odoo's logs."""
     started = time.monotonic()
-    log = results_dir() / f"{name}_odoo.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
+    logs = logs or results_dir()
+    log, tests_log = logs / f"{name}_odoo.log", logs / f"{name}_tests.log"  # the second: the workers' (all of them)
+    logs.mkdir(parents=True, exist_ok=True)
     log.write_text("", encoding="utf-8")
-    (results_dir() / f"{name}_tests.log").write_text("", encoding="utf-8")  # Odoo's log of the workers (all of them)
+    tests_log.write_text("", encoding="utf-8")
     prefix = f"{profile['db_prefix']}_mut_{uuid.uuid4().hex[:6]}"
     databases = []
     # a short name: Chrome puts a socket in a folder of it, whose path is limited to 107 characters
@@ -174,6 +199,7 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
         mutated = {**profile, 'addons_paths': [str(copies), *profile['addons_paths']]}
         demo = odoo.demo_arguments(profile, True)
         db = lambda label: databases.append(f"{prefix}_{label}"[:63]) or databases[-1]
+        not_installed = {'not_installed': True, 'mutants': [{**m, 'status': 'not reached'} for m in found]}
         try:
             deps_db = db("deps")
             createdb(deps_db)
@@ -182,7 +208,7 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
                                 data_dir, log, f"{name}: dependencies", odoo_args=demo, time_limit=time_limit)
             if info.failed:
                 typer.echo(f"❌ {name}: its dependencies do not install ({info.culprit or 'see ' + str(log)})")
-                return None
+                return not_installed
             addon_db = db("addon")
             copy_database(deps_db, addon_db, data_dir)
             installed = tmp / "install_reached.json"
@@ -191,13 +217,14 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
                                                                   'JSA_MUT_INSTALL_REC': str(installed)})
             if info.failed:
                 typer.echo(f"❌ {name} does not install ({info.culprit or 'see ' + str(log)})")
-                return None
+                return not_installed
             at_install = set(json.loads(installed.read_text())) if installed.exists() else set()
             worker_dbs = []
             for i in range(workers):
                 worker_dbs.append(db(f"w{i}"))
                 copy_database(addon_db, worker_dbs[-1], data_dir)
-            ran = run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, copies / "mutants.json", env, len(found))
+            ran = run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, copies / "mutants.json", env, len(found),
+                              tests_log)
             if ran is None:
                 return None
             outcome = {m['index']: m for part in ran for m in part['mutants']}
@@ -227,8 +254,10 @@ def short_names(tests) -> list[str]:
             else name.split(".")[-1] for name in tests or []]
 
 
-def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file, env, total) -> Optional[list[dict]]:
-    """The drivers, one per worker database, each its share of the mutants; their progress on one line."""
+def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file, env, total, log) -> Optional[list[dict]]:
+    """The drivers, one per worker database, each its share of the mutants; their progress on one line (of the board
+    when there is one: jsa backfill)."""
+    board = ui.Board.shown
     done = {'killed': 0, 'survived': 0, 'not reached': 0}
     lock, status, started = threading.Lock(), ui.StatusLine(interval=30), time.monotonic()
     procs, outs = [], []
@@ -236,7 +265,7 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
         arguments, out = tmp / f"driver_{i}.json", tmp / f"results_{i}.json"
         arguments.write_text(json.dumps({
             'db': worker_db, 'addons_path': ",".join(mutated['addons_paths']), 'data_dir': str(data_dir), 'module': name,
-            'mutants': str(mutants_file), 'slice': [i, len(worker_dbs)], 'log': str(results_dir() / f"{name}_tests.log"),
+            'mutants': str(mutants_file), 'slice': [i, len(worker_dbs)], 'log': str(log),
             'out': str(out)}), encoding="utf-8")
         # TMPDIR: what the browsers of the tours write goes with the temporary folder
         procs.append(python_script(profile, DRIVER, str(arguments), env={**env, 'TMPDIR': str(tmp)}, cwd=tmp,
@@ -252,8 +281,12 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
                     done[verdict] = done.get(verdict, 0) + 1
                     count = sum(done.values())
                     left = (time.monotonic() - started) / count * (total - count)
-                    status.update(f"{name}: {count}/{total} mutants, {done['killed']} killed, {done['survived']} survived, "
-                                  f"≈ {ui.duration(left)} left", key=count * 10 // max(total, 1))
+                    text = (f"{name}: {count}/{total} mutants, {done['killed']} killed, {done['survived']} survived, "
+                            f"≈ {ui.duration(left)} left")
+                    if board:
+                        board.set('mutation', f"   {text}")
+                    else:
+                        status.update(text, key=count * 10 // max(total, 1))
             else:
                 tails[i] = (tails[i] + [line.rstrip()])[-15:]
 
@@ -275,6 +308,8 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
             except subprocess.TimeoutExpired:
                 p.kill()
         status.done()
+        if board:
+            board.remove('mutation')
     if any(p.returncode != 0 or not out.exists() for p, out in zip(procs, outs)):
         failing = next(i for i, (p, out) in enumerate(zip(procs, outs)) if p.returncode != 0 or not out.exists())
         typer.echo(f"❌ {name}: the tests could not run with the mutants:\n" + "\n".join(tails[failing][-10:]))
@@ -364,25 +399,19 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
     reviewed = security.load_reviewed(config.REVIEWED_FILE, 'mutation')  # a mistake there stops before anything runs
     summaries = []
     chosen = settings(conf)
-    roots = config.addons_roots(conf)
-    found = find_addons(roots)
-    manifests = read_manifests(found)
-    addons = {a.name: a for a in found if a.name in manifests}
+    odoo_profile = config.load_profile(profile, conf)
+    all_addons = Addons(config.addons_roots(conf), odoo_profile, chosen['skip'])
+    addons, graph, own, version = all_addons.paths, all_addons.graph, all_addons.own, all_addons.version
     unknown = [n for n in names if n not in addons]
     if unknown:
         typer.echo(f"❌ Not a custom addon of [codebase] addons_roots: {', '.join(unknown)}")
         raise typer.Exit(code=1)
-    odoo_profile = config.load_profile(profile, conf)
-    graph = DependencyGraph({**standard_depends(odoo_profile), **{n: m.get('depends', []) for n, m in manifests.items()}},
-                            custom=addons)
-    workers = workers or max(1, min(4, (os.cpu_count() or 2) // 2))
+    workers = workers or default_workers()
     time_limit = codebase.test_timeout(conf, warn=True)
-    own = {name: files_digest(path) for name, path in addons.items()}
-    version = odoo.source_version(odoo_profile)
     code = codebase.fingerprints(addons, graph, own)  # the report shows a result only on the code it was measured on
     facts = {name: {'code': code[name], 'odoo_commit': version, 'rules': mutants.RULES_VERSION,
                     'skip': sorted(chosen['skip'])} for name in names}
-    keys = {name: fingerprint(name, own, graph, version, chosen['skip']) for name in names}
+    keys = {name: all_addons.key(name) for name in names}
     why = {name: reason for name in names
            if (reason := out_of_date(load(name), keys[name], facts[name])
                or (f"{codebase.FORCED} (--force)" if force else None))}
@@ -403,7 +432,7 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
         typer.echo(f"🧬 {f'[{rank}/{len(why)}] ' if len(why) > 1 else ''}{name}: mutation testing with profile "
                    f"'{profile}', {workers} worker(s)")
         result = measure(name, addons, graph, odoo_profile, chosen['skip'], workers, time_limit)
-        if result is None:
+        if result is None or result.get('not_installed'):
             failed.append(name)
             continue
         now = datetime.now().isoformat(timespec='seconds')

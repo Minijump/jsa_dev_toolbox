@@ -1,7 +1,8 @@
 # The history of the codebase report: the commits 'jsa backfill' records, and the events of its trend (copy this file
 # to backfill.toml, next to it; in a project, in its .jsa/ folder). In any order: each commit is placed at its date in
 # the trend. A commit already recorded is skipped; one taken out of this file is forgotten. 'jsa structure' never adds
-# to the history: to record today's code, add its commit (or a tag) here and run 'jsa backfill'.
+# to the history: to record today's code, add its commit (or a tag) here and run 'jsa backfill'. With --mutation, the
+# mutation testing too, also on the commits already recorded (hours: see first with --dry-run).
 
 [[commits]]
 commit = "4f2a9c1"                  # a commit hash, a tag or a branch of the repository of your addons

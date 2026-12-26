@@ -15,6 +15,9 @@ where it was; to measure one again, delete its file in runs/. Each commit is a f
 backfill.toml decides what the history holds: a commit removed from it is forgotten, its event follows the file. A
 measure added to config.toml ([[report.measures]]) is counted on the commits already recorded, in seconds (no
 install, no test); so is the security review on the commits recorded before jsa had it.
+'jsa backfill --mutation' also runs the mutation testing (jsa mutation) on the commits of backfill.toml, those already
+recorded included (the user's request 2026-12-26: on demand, it takes hours): after the coverage of all of them, addon
+by addon, each one saved at once. An addon whose code is the same in several commits is measured once.
 'jsa backfill --dry-run' shows the commits, their Odoo version and profile, without measuring anything.
 
 Requires all the addons_roots of config.toml in one git repository.
@@ -25,7 +28,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator, Optional
@@ -34,10 +37,11 @@ import typer
 
 from ..core import config, odoo, ui
 from ..core.addons import find_addons, read_manifests
-from . import codebase, report, security
+from . import codebase, mutants, mutation, report, report_html, security
 from .bisect import in_worktree
 
 PLAN_NAME = "backfill.toml"
+KEY = 16  # characters kept of the fingerprint of an addon, in the records
 KEYS = {'commits': ('commit', 'event'), 'events': ('date', 'event')}
 
 
@@ -190,6 +194,77 @@ def missing_security(runs: list[dict]) -> set[str]:
     return {run['commit'] for run in runs if run.get('security') is None}
 
 
+def missing_mutation(run: dict, names) -> list[str]:
+    """The addons whose mutation testing a record lacks: never made, or that could not be (tried again: a database that
+    was stopped, say); all of them when it was made with other rules."""
+    measured = run.get('mutation') or {}
+    known = measured.get('addons', {}) if measured.get('rules') == mutants.RULES_VERSION else {}
+    return [name for name in names if known.get(name, {'failed': True}).get('failed')]
+
+
+def known_mutation(runs: list[dict], results: dict[str, dict]) -> dict[str, dict]:
+    """{key: counts} of every version of an addon already measured, in a recorded commit or by jsa mutation (`results`):
+    the key changes with its code, the one of its custom dependencies, Odoo and the rules (mutation.Addons.key)."""
+    known = {result['fingerprint'][:KEY]: {'key': result['fingerprint'][:KEY], **report_html.mutation_counts(result)}
+             for result in results.values() if result.get('fingerprint') and not result.get('browser_tests')}
+    for run in runs:
+        known.update({entry['key']: entry for entry in (run.get('mutation') or {}).get('addons', {}).values()
+                      if not entry.get('failed')})
+    return known
+
+
+def add_mutation(conf: dict, steps: list["Step"], out: Path, repo: Path, tree: Path, in_tree: list[Path], limit: float,
+                 board) -> list[str]:
+    """Mutation testing of the recorded commits that lack it: saved in their records addon by addon ('done' once all
+    are there: only then drawn). Returns what could not be measured (tried again by the next --mutation)."""
+    recorded = {run['commit']: run for run in report.load_runs(out)}
+    known = known_mutation(list(recorded.values()), report.load_mutation(out))
+    todo = [step for step in steps if step.sha in recorded and
+            (missing_mutation(recorded[step.sha], step.keys) or not (recorded[step.sha].get('mutation') or {}).get('done'))]
+    left = {step.keys[name] for step in todo for name in missing_mutation(recorded[step.sha], step.keys)} - known.keys()
+    failed, start, took = [], time.monotonic(), []
+    for number, step in enumerate(todo, 1):
+        run, names = recorded[step.sha], missing_mutation(recorded[step.sha], step.keys)
+        same_rules = (run.get('mutation') or {}).get('rules') == mutants.RULES_VERSION
+        done = dict(run['mutation']['addons']) if same_rules else {}
+        save = lambda finished: report.save_run(out, {**run, 'mutation': {'rules': mutants.RULES_VERSION, 'done': finished,
+                                                                         'addons': done}})
+        to_run = [name for name in names if step.keys[name] not in known]
+        typer.echo(f"\n🧬 [{number}/{len(todo)}] {step.short}: {step.date[:10]}, Odoo {step.version}, mutation testing: "
+                   f"{ui.plural(len(to_run), 'addon')} to measure"
+                   + (f", {len(names) - len(to_run)} with the same code as one already measured" if len(names) > len(to_run) else ""))
+        if to_run:
+            checkout(tree, step.sha)
+            profile = in_worktree(config.load_profile(step.profile, conf), repo, tree)
+            addons = mutation.Addons(in_tree, profile, mutation.settings(conf)['skip'], warn=False)
+        for name in names:
+            key = step.keys[name]
+            if key not in known:  # measured by a commit before it, else now
+                if board:
+                    board.set('backfill', lambda n=number, s=step, a=name: (
+                        f"🧬 Backfill, mutation testing {n}/{len(todo)} · {s.short} ({s.date[:10]}, Odoo {s.version}) · {a} · "
+                        f"{ui.duration(time.monotonic() - start)} elapsed"
+                        + (f" · ≈ {ui.duration(sum(took) / len(took) * len(left))} left" if took else "")))
+                began = time.monotonic()
+                result = mutation.measure(name, addons.paths, addons.graph, profile, addons.skip, mutation.default_workers(),
+                                          limit, mutation.results_dir() / "backfill")
+                took.append(time.monotonic() - began)
+                left.discard(key)
+                if result is None:
+                    failed.append(f"{step.short}: {name}")
+                    done[name] = {'key': key, 'failed': True}
+                    save(False)
+                    continue
+                known[key] = {'key': key, **report_html.mutation_counts(result)}
+            done[name] = known[key]
+            save(False)
+        save(True)
+        scores = report_html.run_mutation({'mutation': {'rules': mutants.RULES_VERSION, 'done': True, 'addons': done}})
+        typer.echo(f"   🧬 Recorded: " + (f"mutation score {scores[0]}% of all the changes" + (
+            f", {scores[1]}% of those the tests reach" if scores[1] is not None else "") if scores else "nothing to change in the code"))
+    return failed
+
+
 def with_event(run: dict, event: Optional[str]) -> dict:
     """A record with the event backfill.toml gives to its commit (none: no event)."""
     run = {key: value for key, value in run.items() if key != 'event'}
@@ -214,12 +289,25 @@ class Step:
     profile: str
     addons: int
     event: Optional[str] = None
+    keys: dict[str, str] = field(default_factory=dict)  # --mutation: {addon to measure: what its result depends on}
+
+    @property
+    def short(self) -> str:
+        return self.name[:9] if self.sha.startswith(self.name) else self.name
 
 
-def backfill(dry_run: bool = typer.Option(False, "--dry-run", help="Show the commits, their Odoo version and profile; measure nothing")):
+def backfill(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the commits, their Odoo version and profile; measure nothing"),
+    with_mutation: bool = typer.Option(False, "--mutation", help="Also run the mutation testing on each commit, those "
+                                       "already recorded included: the addons of \\[mutation] addons in config.toml, else "
+                                       "every addon (Linux / WSL). Hours: see first with --dry-run"),
+):
     """Record the commits of backfill.toml in the history of the report (coverage per module and whole): its trend."""
+    if with_mutation:
+        mutation.require_linux()
     plan = read_plan()
     conf = config.load_config()
+    listed = mutation.settings(conf)['addons']
     roots = config.addons_roots(conf)
     if not roots or any(not root.is_dir() for root in roots):
         stop(f"Set [codebase] addons_roots in {config.settings_file()} to existing folders")
@@ -243,7 +331,12 @@ def backfill(dry_run: bool = typer.Option(False, "--dry-run", help="Show the com
                 profile = profile_for(version, plan['profiles'], conf)
             except ValueError as e:
                 stop(f"{item['commit']}: {e}")
-            steps.append(Step(item['commit'], sha, commit_date(repo, sha), version, profile, len(found), item.get('event')))
+            step = Step(item['commit'], sha, commit_date(repo, sha), version, profile, len(found), item.get('event'))
+            if with_mutation:  # the addons to measure in this commit (those of the list that exist in it)
+                addons = mutation.Addons(in_tree, in_worktree(config.load_profile(profile, conf), repo, tree),
+                                         mutation.settings(conf)['skip'], warn=False)
+                step.keys = {name: addons.key(name)[:KEY] for name in addons.installable if not listed or name in listed}
+            steps.append(step)
         for name in sorted({step.profile for step in steps}):
             moved = in_worktree(codebase.coverage_profile_of(name, conf), repo, tree)
             paths = {Path(p).resolve() for p in moved['addons_paths']}
@@ -272,6 +365,14 @@ def backfill(dry_run: bool = typer.Option(False, "--dry-run", help="Show the com
             typer.echo(f"🔢 {', '.join(labels)}: to count on {len(to_count)} commit(s) already recorded (no test run)")
         if to_review:
             typer.echo(f"🔒 Security review: to make on {len(to_review)} commit(s) already recorded (no test run)")
+        if with_mutation:
+            recorded = {run['commit']: run for run in kept}
+            lacking = [step.keys[name] for step in steps for name in missing_mutation(recorded.get(step.sha, {}), step.keys)]
+            to_run = set(lacking) - known_mutation(kept, report.load_mutation(out)).keys()
+            typer.echo(f"🧬 Mutation testing ({'[mutation] addons of config.toml' if listed else 'every addon'}): "
+                       + (f"{ui.plural(len(to_run), 'addon')} to measure, a few minutes each"
+                          + (f" ({len(lacking)} in all the commits, those with the same code are measured once)"
+                             if len(lacking) > len(to_run) else "") if to_run else "nothing to measure"))
         if dry_run:
             typer.echo(f"ℹ️ Dry run: nothing measured. {len(plan['events'])} event(s) in backfill.toml")
             return
@@ -331,10 +432,16 @@ def backfill(dry_run: bool = typer.Option(False, "--dry-run", help="Show the com
                         failed.append(step.name)
                         typer.echo(f"⚠️ {step.name}: nothing measured (see above" + (f", Odoo's log: {kept_log})" if log.exists() else ")"))
                 took.append(time.monotonic() - began)
+            no_record = len(failed)
+            if with_mutation:
+                failed += add_mutation(conf, steps, out, repo, tree, in_tree, limit, board)
 
     codebase.analyse(conf, roots, config.ANALYSIS_DIR, measures=measures, trends=trends, overview=False)
     typer.echo(f"\n✅ Report updated, the recorded commits in its trend: {config.ANALYSIS_DIR / report.REPORT_FILE}")
-    typer.echo(f"✅ {len(todo) - len(failed)} commit(s) recorded" + (f", ⚠️ {len(failed)} not: {', '.join(failed)}" if failed else ""))
+    if todo or not with_mutation:
+        typer.echo(f"✅ {ui.plural(len(todo) - no_record, 'commit')} recorded")
+    if failed:
+        typer.echo(f"⚠️ Not measured: {', '.join(failed)}")
     if failed:
         raise typer.Exit(code=1)
 

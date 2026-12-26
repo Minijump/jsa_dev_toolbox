@@ -582,3 +582,16 @@ def test_the_options_of_before_are_refused(monkeypatch):
         assert CliRunner().invoke(app, args).exit_code == 2, args
     shown = CliRunner().invoke(app, ["structure", "--help"], env={"COLUMNS": "200"}).output
     assert "--force" in shown and "[mutation] addons of config.toml" in shown and "--all" not in shown
+
+
+def test_an_addon_that_does_not_install_has_no_result(tmp_path, monkeypatch):
+    # jsa backfill counts it as nothing noticed; jsa mutation says it failed and keeps its previous result
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path)
+    monkeypatch.setattr(config, "load_profile", lambda name, conf: {})
+    monkeypatch.setattr(mutation, "Addons", lambda *args, **kw: types.SimpleNamespace(
+        paths={"sale": tmp_path}, graph=mutation.DependencyGraph({"sale": []}, custom=["sale"]), own={"sale": "x"}, version="v",
+        key=lambda name: "k"))
+    monkeypatch.setattr(mutation.odoo, "major_version", lambda profile: 19)
+    monkeypatch.setattr(mutation, "measure", lambda *args: {"not_installed": True, "mutants": [{"status": "not reached"}]})
+    assert mutation.measure_addons({}, ["sale"], "19") == ["sale"]
+    assert not (tmp_path / "mutation" / "sale.json").exists()

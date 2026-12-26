@@ -1,12 +1,14 @@
 """jsa backfill (jsa/structure/backfill.py): what can be checked without Odoo. The real run: ~/jsa_testenv/backfill_check.sh."""
+import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
 
 from jsa.core import config
-from jsa.structure import backfill, codebase, report
+from jsa.structure import backfill, codebase, mutants, report, report_html
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -151,3 +153,92 @@ def test_the_worktree_moves_through_the_commits_and_leaves_the_checkout_alone(tm
     assert not tree.exists() and len(git("worktree", "list").splitlines()) == 1
     assert (repo / "mine.txt").read_text() == "work in progress" and "19.0" in (repo / "addons" / "a" / "__manifest__.py").read_text()
     assert backfill.commit_date(repo, old)[:4].isdigit()
+
+
+def _step(name: str, date: str, **keys) -> backfill.Step:
+    return backfill.Step(name, name * 40, date, 19, "19", len(keys), keys=keys)
+
+
+def _measured(monkeypatch, tmp_path, verdicts: dict) -> list[str]:
+    """The backfill without git nor Odoo: `verdicts` {addon: the statuses of its changes, None: not measured, an
+    exception: raised}. Returns what is measured, filled as it goes: 'commit addon'."""
+    done, at = [], {}
+    monkeypatch.setattr(backfill, "checkout", lambda tree, sha: at.update(sha=sha))
+    monkeypatch.setattr(backfill, "in_worktree", lambda profile, repo, tree: profile)
+    monkeypatch.setattr(backfill.config, "load_profile", lambda name, conf: {})
+    monkeypatch.setattr(backfill.config, "ANALYSIS_DIR", tmp_path)
+    monkeypatch.setattr(backfill.mutation, "Addons", lambda *args, **kw: SimpleNamespace(paths={}, graph=None, skip=[]))
+
+    def measure(name, *args):
+        done.append(f"{at['sha'][0]} {name}")
+        found = verdicts[name]
+        if isinstance(found, BaseException):
+            raise found
+        return found and {"mutants": [{"status": status} for status in found]}
+    monkeypatch.setattr(backfill.mutation, "measure", measure)
+    return done
+
+
+def _add(tmp_path, steps) -> list[str]:
+    return backfill.add_mutation({}, steps, tmp_path, tmp_path, tmp_path, [], 10, None)
+
+
+def test_mutation_of_the_commits_each_version_of_an_addon_once(tmp_path, monkeypatch, capsys):
+    for commit in "abc":
+        report.save_run(tmp_path, {"commit": commit * 40, "code_date": f"2025-0{ord(commit) - 96}-01T10:00:00", "coverage": 50.0})
+    # known by jsa mutation on today's code: not measured again
+    (tmp_path / "mutation").mkdir()
+    (tmp_path / "mutation" / "stock.json").write_text(json.dumps({
+        "addon": "stock", "fingerprint": "k9" + "0" * 62, "mutants": [{"status": "killed"}, {"status": "not reached"}]}))
+    steps = [_step("a", "2025-01-01", sale="k1", base="k2"), _step("b", "2025-02-01", sale="k1", base="k3"),
+             _step("c", "2025-03-01", sale="k4", stock="k9" + "0" * 14), _step("d", "2025-04-01", sale="k5")]  # d: not recorded
+    done = _measured(monkeypatch, tmp_path, {"sale": ["killed", "killed", "survived", "not reached"], "base": None})
+    assert _add(tmp_path, steps) == ["a: base", "b: base"]
+    assert done == ["a sale", "a base", "b base", "c sale"]
+    runs = report.load_runs(tmp_path)
+    assert all(run["mutation"]["done"] and run["coverage"] == 50.0 for run in runs)
+    assert runs[1]["mutation"]["addons"]["sale"] == {"key": "k1", "killed": 2, "survived": 1, "not reached": 1}
+    assert [report_html.run_mutation(run) for run in runs] == [(50.0, 66.7), (50.0, 66.7), (50.0, 75.0)]  # c: 3 of 6, 3 of 4
+    assert "1 addon to measure, 1 with the same code as one already measured" in capsys.readouterr().out
+    assert _add(tmp_path, steps) == ["a: base", "b: base"] and done[4:] == ["a base", "b base"]  # only what could not be
+    done = _measured(monkeypatch, tmp_path, {"base": ["killed"]})
+    assert _add(tmp_path, steps) == [] and _add(tmp_path, steps) == [] and done == ["a base", "b base"]  # then nothing
+    assert [report_html.run_mutation(run) for run in report.load_runs(tmp_path)][:2] == [(60.0, 75.0), (60.0, 75.0)]
+    steps[0].keys["new"] = "k7"  # an addon added to [mutation] addons since
+    _measured(monkeypatch, tmp_path, {"new": ["killed"]})
+    _add(tmp_path, steps)
+    assert report_html.run_mutation(report.load_runs(tmp_path)[0]) == (66.7, 80.0)
+
+
+def test_mutation_of_the_commits_stopped_then_continued(tmp_path, monkeypatch):
+    report.save_run(tmp_path, {"commit": "a" * 40, "code_date": "2025-01-01T10:00:00"})
+    steps = [_step("a", "2025-01-01", base="k1", sale="k2")]
+    _measured(monkeypatch, tmp_path, {"base": ["killed"], "sale": KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        _add(tmp_path, steps)
+    run, = report.load_runs(tmp_path)
+    assert list(run["mutation"]["addons"]) == ["base"] and report_html.run_mutation(run) is None  # not all of it: not drawn
+    done = _measured(monkeypatch, tmp_path, {"sale": ["survived"]})
+    _add(tmp_path, steps)
+    assert done == ["a sale"] and report_html.run_mutation(report.load_runs(tmp_path)[0]) == (50.0, 50.0)
+
+
+def test_mutation_made_with_other_rules_is_not_compared():
+    run = {"mutation": {"rules": -1, "done": True, "addons": {"sale": {"key": "k", "killed": 1, "survived": 0, "not reached": 0}}}}
+    assert report_html.run_mutation(run) is None and backfill.missing_mutation(run, ["sale"]) == ["sale"]
+    assert backfill.missing_mutation({}, ["sale"]) == ["sale"]
+
+
+def test_the_chart_of_the_mutation_score():
+    def run(month, killed=None):
+        measured = {"mutation": {"rules": mutants.RULES_VERSION, "done": True, "addons": {
+            "sale": {"key": "k", "killed": killed, "survived": 10, "not reached": 30}, "x": {"key": "y", "failed": True}}}}
+        return {"commit": f"{month}" * 40, "code_date": f"2025-0{month}-01T10:00:00", "coverage": 50.0, "loc": 100,
+                **(measured if killed is not None else {})}
+    page = report_html._trend([run(1), run(2), run(3)])
+    assert 'data-chart="mutation"' not in page and "mutation score" not in page  # never asked for: nothing about it
+    page = report_html._trend([run(1, 40), run(2), run(3, 60)])
+    assert page.index('data-chart="coverage"') < page.index('data-chart="mutation" open>') < page.index('data-chart="loc"')
+    chart = page[page.index('data-chart="mutation"'):page.index('data-chart="loc"')]
+    assert '<span class="tnow">60%</span><span class="tnote">of those the tests reach 85.7%</span>' in chart
+    assert "of all the changes</span>" in chart and "1 addon, 100 changes (1 addon not measured)" in chart
