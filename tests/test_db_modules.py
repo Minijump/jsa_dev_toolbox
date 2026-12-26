@@ -1,6 +1,7 @@
 import pytest
 import typer
 
+from jsa import doctor
 from jsa.db import databases, modules
 
 
@@ -32,7 +33,7 @@ def test_remove_deletes_the_snapshot_too(monkeypatch, capsys):
     answer = {"yes": True}
     monkeypatch.setattr(databases.typer, "confirm", lambda text: asked.append(text) or answer["yes"])
     monkeypatch.setattr(databases.pg, "drop_database", lambda db, data_dir: dropped.append(db))
-    monkeypatch.setattr(databases.pg, "exists", lambda db: db == "mydb__snapshot")
+    monkeypatch.setattr(databases.pg, "exists", lambda db: db in ("mydb", "mydb__snapshot", "other"))
     databases.remove("mydb", data_dir="/data")
     assert dropped == ["mydb", "mydb__snapshot"] and "and its snapshot?" in asked[-1]
     assert "and its snapshot deleted" in capsys.readouterr().out
@@ -46,6 +47,39 @@ def test_remove_deletes_the_snapshot_too(monkeypatch, capsys):
     answer["yes"] = False
     databases.remove("mydb", data_dir="/data")  # cancelled: nothing deleted
     assert dropped == []
+
+
+def test_remove_a_database_that_does_not_exist(tmp_path, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(databases.typer, "confirm", lambda text: asked.append(text) or True)
+    monkeypatch.setattr(databases.pg, "exists", lambda db: False)
+    monkeypatch.setattr(databases.pg, "dropdb", lambda db, check=True: None)
+    for name in ("old", "keep"):
+        (tmp_path / "filestore" / name).mkdir(parents=True)
+    for name in ("typo", "", ".", "..", "../filestore"):  # "" and ".." are folders too: never those
+        with pytest.raises(typer.Exit) as stopped:
+            databases.remove(name, data_dir=tmp_path)
+        assert stopped.value.exit_code == 1 and f"❌ Database '{name}' does not exist" in capsys.readouterr().out
+    assert not asked and len(list((tmp_path / "filestore").iterdir())) == 2
+    databases.remove("old", data_dir=tmp_path)  # dropped without jsa: its filestore is still there
+    assert asked == ["The database 'old' does not exist. Delete what is left of it (its filestore)?"]
+    assert "✅ What was left of 'old' is deleted." in capsys.readouterr().out
+    assert [p.name for p in (tmp_path / "filestore").iterdir()] == ["keep"]
+
+
+def test_doctor_lists_the_temporary_databases_left(monkeypatch):
+    mine = ["cov19_0a1b2c_deps", "cov19_mut_0a1b2c_w1", "cov19_ref_0a1b2c", "cov_ffffff_std"]
+    names = mine + ["prod", "prod__snapshot", "cov19", "cov19_backup", "cov19_facade", "covid_0a1b2c_x", "x_cov19_0a1b2c_deps",
+                    "cov17_0a1b2c_deps"]  # the prefix of no profile
+    monkeypatch.setattr(doctor, "_sql", lambda query: (True, "57 MB" if "pg_size_pretty" in query else "\n".join(names)))
+    conf = {"profiles": {"19": {"db_prefix": "cov19"}, "other": {}}}
+    (level, _, message), = doctor.check_leftovers(conf)
+    assert level == doctor.WARN and message.startswith("4 temporary databases of jsa, 57 MB, left by a run that was stopped")
+    assert message.endswith(f"for db in {' '.join(sorted(mine))}; do dropdb $db; done")
+    names[:] = ["prod", "cov19_facade"]
+    assert list(doctor.check_leftovers(conf)) == []
+    monkeypatch.setattr(doctor, "_sql", lambda query: (False, "no answer"))
+    assert list(doctor.check_leftovers({})) == []
 
 
 def test_clone(monkeypatch, capsys):

@@ -359,7 +359,7 @@ def test_remove_deletes_the_scan_too(tmp_path, monkeypatch, capsys):
         for name in ("prod.json", "prod_compare.log", "staging.json"):
             (folder / name).write_text("{}")
     dropped = []
-    monkeypatch.setattr(pg, "exists", lambda db: False)
+    monkeypatch.setattr(pg, "exists", lambda db: db in ("prod", "other"))
     monkeypatch.setattr(pg, "drop_database", lambda db, data_dir: dropped.append(db))
     monkeypatch.setattr(databases.typer, "confirm", lambda question: False)
     databases.remove("prod", tmp_path)

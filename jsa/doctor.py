@@ -1,4 +1,5 @@
 """jsa doctor: check that everything jsa relies on is installed and configured."""
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -7,7 +8,7 @@ from typing import Iterator
 import typer
 
 from . import self_update
-from .core import config, odoo, pg, plugins
+from .core import config, odoo, pg, plugins, ui
 from .core.addons import find_addons
 from .db import restore, restore_sql, restore_steps
 from .structure import coverage
@@ -83,6 +84,26 @@ def check_tools() -> Iterator[Check]:
         yield WARN, "🏷️", "The installed jsa differs from the toolbox folder: run 'jsa update'"
 
 
+def temporary_databases(names: list[str], prefixes: set[str]) -> list[str]:
+    """Those made by jsa while it measures (coverage and bisect: <db_prefix>_<6 hex>_<what>, mutation: <db_prefix>_mut_...,
+    structure -d --compare: <db_prefix>_ref_<6 hex>)."""
+    prefix = "|".join(map(re.escape, sorted(prefixes)))
+    return sorted(n for n in names if re.fullmatch(rf"({prefix})((_mut)?_[0-9a-f]{{6}}_.+|_ref_[0-9a-f]{{6}})", n))
+
+
+def check_leftovers(conf: dict) -> Iterator[Check]:
+    """The databases a run of jsa drops at its end, still there: it was killed (its terminal closed)."""
+    prefixes = {str(profile.get('db_prefix', 'cov')) for profile in conf.get('profiles', {}).values()} | {'cov'}
+    ok, out = _sql("SELECT datname FROM pg_database;")
+    left = temporary_databases(out.splitlines(), prefixes) if ok else []
+    if left:
+        listed = ", ".join(f"'{name}'" for name in left)  # letters, digits and _, or the user's own db_prefix
+        ok, size = _sql(f"SELECT pg_size_pretty(sum(pg_database_size(datname))) FROM pg_database WHERE datname IN ({listed});")
+        yield WARN, "🧹", (f"{ui.plural(len(left), 'temporary database')} of jsa{f', {size}' if ok else ''}, left by a run that "
+                          f"was stopped, or used by one running now. When none is running, delete with: "
+                          f"for db in {' '.join(left)}; do dropdb $db; done")
+
+
 def check_config() -> Iterator[Check]:
     if config.PROJECT_DIR:
         yield OK, "📁", f"Project {config.PROJECT_DIR}: {config.settings_file()} on top of {config.CONFIG_FILE}"
@@ -144,6 +165,7 @@ def check_config() -> Iterator[Check]:
     found = plugins.find(conf)
     if found:
         yield OK, "🔌", f"{len(found)} plugin(s): {', '.join(plugins.name(p) for p in found)}"
+    yield from check_leftovers(conf)
     if not conf.get('profiles'):
         yield WARN, "🦉", "No [profiles]: needed by 'jsa structure -c' and 'jsa restore --neutralize'"
 

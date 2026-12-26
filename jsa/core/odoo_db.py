@@ -60,18 +60,21 @@ def columns(db_name: str) -> dict[str, dict[str, str]]:
     return found
 
 
-def forget_scan(db_name: str) -> bool:
-    """Delete what jsa structure -d saved about a database (its users' names are in it), in the analysis folder of the
-    project and in the toolbox's. True when there was something."""
+def scan_files(db_name: str) -> list[Path]:
+    """What jsa structure -d saved about a database (its users' names are in it), in the analysis folder of the project
+    and in the toolbox's."""
     if Path(db_name).name != db_name:  # not the name of a file
-        return False
-    found = False
-    for analysis in {config.ANALYSIS_DIR, config.TOOLBOX_DIR / "codebase_analysis"}:
-        for path in (analysis / SCANS / f"{db_name}.json", analysis / SCANS / f"{db_name}_compare.log"):
-            if path.is_file():
-                path.unlink()
-                found = True
-    return found
+        return []
+    return [path for analysis in {config.ANALYSIS_DIR, config.TOOLBOX_DIR / "codebase_analysis"}
+            for path in (analysis / SCANS / f"{db_name}.json", analysis / SCANS / f"{db_name}_compare.log") if path.is_file()]
+
+
+def forget_scan(db_name: str) -> bool:
+    """Delete them. True when there was something."""
+    files = scan_files(db_name)
+    for path in files:
+        path.unlink()
+    return bool(files)
 
 
 def installed_modules(db_name: str) -> set[str]:

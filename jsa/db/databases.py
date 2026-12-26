@@ -33,17 +33,30 @@ def remove(db_name: str = typer.Argument(..., help="Name of the database to dele
     """Delete a database, its filestore, its snapshot and its scan of jsa structure -d (to delete only the snapshot:
     jsa remove <db>__snapshot)."""
     snap = db_name + SNAPSHOT_SUFFIX
-    has_snapshot = pg.exists(snap)
-    if not typer.confirm(f"Are you sure you want to delete the database '{db_name}'" + (" and its snapshot?" if has_snapshot else "?")):
+    found, has_snapshot = pg.exists(db_name), pg.exists(snap)
+    if found:
+        question = f"Are you sure you want to delete the database '{db_name}'" + (" and its snapshot?" if has_snapshot else "?")
+    else:  # a wrong name, or a database dropped without jsa: what it left can still be deleted
+        # "" would be the folder of every filestore, ".." the one above
+        has_filestore = Path(db_name).name == db_name != ".." and db_name and pg.filestore(db_name, data_dir).is_dir()
+        left = [what for what, there in (("its snapshot", has_snapshot), ("its filestore", has_filestore),
+                                         ("its scan", odoo_db.scan_files(db_name))) if there]
+        if not left:
+            typer.echo(f"❌ Database '{db_name}' does not exist (the databases: jsa list)")
+            raise typer.Exit(code=1)
+        question = f"The database '{db_name}' does not exist. Delete what is left of it ({', '.join(left)})?"
+    if not typer.confirm(question):
         typer.echo("❌ Deletion cancelled.")
         return
-    typer.echo(f"🗑️ Deleting database '{db_name}'...")
+    if found:
+        typer.echo(f"🗑️ Deleting database '{db_name}'...")
     pg.drop_database(db_name, data_dir)
     if has_snapshot:
         pg.drop_database(snap, data_dir)
     if odoo_db.forget_scan(db_name):
         typer.echo("🧹 Its scan (jsa structure -d) is deleted too: the next jsa structure takes it out of the report")
-    typer.echo(f"✅ Database '{db_name}'{' and its snapshot' if has_snapshot else ''} deleted successfully.")
+    typer.echo(f"✅ Database '{db_name}'{' and its snapshot' if has_snapshot else ''} deleted successfully." if found
+               else f"✅ What was left of '{db_name}' is deleted.")
 
 
 def exp_date(db_name: str = typer.Argument(..., help="Name of the database to update expiration date")):
