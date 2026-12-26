@@ -179,8 +179,8 @@ def test_a_stuck_setup_class_skips_its_class_and_an_install_that_hangs_leaves_th
 
 def test_isolated_skips_a_stuck_test_of_an_addon():
     class StuckOnce(FakeRunner):
-        def run(self, db, install, label, test=(), sources=(), measure=True, skip=()):
-            info = super().run(db, install, label, test, sources, measure, skip)
+        def run(self, db, install, label, test=(), sources=(), measure=True, skip=(), holding=None):
+            info = super().run(db, install, label, test, sources, measure, skip, holding)
             if test and not skip:  # the first try of its tests: stuck in one of them
                 info = killed(f"INFO db odoo.addons.{test[0]}.tests.t: Starting TestA.test_stuck ...")
             self.skips = getattr(self, 'skips', []) + ([[s.spec for s in skip]] if test else [])
@@ -241,7 +241,8 @@ class FakeRunner:
             self.copies.append((template, name))
         return name
 
-    def run(self, db, install, label, test=(), sources=(), measure=True, skip=()):
+    def run(self, db, install, label, test=(), sources=(), measure=True, skip=(), holding=None):
+        assert holding is None or holding == self.dbs[db] | set(install)  # what Odoo has to see: all it will hold
         self.installs.append((db, tuple(sorted(install)), bool(test)))
         self.tested.append((tuple(test), measure))
         broken = self.broken & GRAPH.closure(install)

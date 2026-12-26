@@ -180,6 +180,7 @@ def _search(repo: Path, search: Search, profile: dict, good: str, bad: str, fast
             once = installed_once(search.module, DependencyGraph(standard_depends(profile)), from_repo)
             _git(tree, "reset", "--hard", "--quiet")
             _git(tree, "clean", "-fdxq")
+            runner.custom = from_repo  # not in that database, not even one that Odoo installs by itself
             if once:
                 typer.echo(f"🧱 --fast: installing once the {len(once)} modules that do not come from this repository...")
                 search.template = runner.new_db("modules")

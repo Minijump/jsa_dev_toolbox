@@ -145,9 +145,9 @@ def free_port() -> int:
 
 def install(profile: dict, db: str, modules: list[str], data_dir: Path, log_file: Path, label: str, *,
             cwd: Optional[Path] = None, python_args: list[str] = (), odoo_args: list[str] = (),
-            time_limit: Optional[float] = None, extra_env: Optional[dict] = None) -> LogInfo:
-    """Install modules in a database with the odoo-bin of a profile, following Odoo's log live (it is appended to
-    `log_file`). `python_args` come before odoo-bin (e.g. to run it under coverage), `odoo_args` after its options.
+            time_limit: Optional[float] = None, extra_env: Optional[dict] = None, update: bool = False) -> LogInfo:
+    """Install modules (or `update` them, when they are installed) in a database with the odoo-bin of a profile,
+    following Odoo's log live (it is appended to `log_file`). `python_args` come before odoo-bin (e.g. to run it under coverage), `odoo_args` after its options.
     `time_limit`: the minutes a test, or the setUpClass of a test class, may take: it is stopped and fails beyond
     (odoo_time_limit.py runs odoo-bin). The database errs on a lock waited for longer (lock_timeout, PGOPTIONS): the
     test fails, the run goes on. For what Python cannot stop: when no test starts and no module loads for `time_limit`
@@ -158,7 +158,7 @@ def install(profile: dict, db: str, modules: list[str], data_dir: Path, log_file
     odoo_bin = [str(TIME_LIMIT), f"{time_limit:g}", profile['odoo_bin']] if time_limit else [profile['odoo_bin']]
     cmd = [profile['python'], *python_args, *odoo_bin, "-d", db, "--addons-path", ",".join(profile['addons_paths']),
            "--data-dir", str(data_dir), "--http-port", str(free_port()), "--stop-after-init", "--max-cron-threads=0",
-           "--log-level=info", "-i", ",".join(modules), *odoo_args]
+           "--log-level=info", "-u" if update else "-i", ",".join(modules), *odoo_args]
     env = with_lock_timeout(config.odoo_env(profile), time_limit) if time_limit else config.odoo_env(profile)
     env.update(extra_env or {})
     info, status, start = LogInfo(), StatusLine(interval=30), time.monotonic()

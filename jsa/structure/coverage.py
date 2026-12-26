@@ -22,7 +22,7 @@ from typing import Optional
 import typer
 
 from ..core import config, odoo, pg
-from ..core.addons import DependencyGraph
+from ..core.addons import DependencyGraph, only_addons
 from ..core.odoo import LogInfo
 from ..core.pg import copy_database, drop_database
 
@@ -32,10 +32,10 @@ NO_REPORT = -2
 # by its tests, so it would only lower the coverage. Tests themselves and manifests neither.
 OMITTED = ("*/__manifest__.py", "*/__init__.py", "*/tests/*", "*/hooks.py", "*/hook.py", "*/hooks/*",
            "*/migrations/*", "*/upgrades/*")
-RULES = 6  # version of what is measured: the measures of another version are not reused (3: demo data on Odoo 19+;
+RULES = 7  # version of what is measured: the measures of another version are not reused (3: demo data on Odoo 19+;
 # 4: an addon that does not install counts as 0% covered, see never_run; 5: only the code inside functions, run by the
-# tests, see module_coverage; 6: per module and whole, both measured). Measures of another version are not compared
-# either (report.measured_the_same_way).
+# tests, see module_coverage; 6: per module and whole, both measured; 7: the auto_install addons are tested on Odoo 19,
+# see only_addons). Measures of another version are not compared either (report.measured_the_same_way).
 MIN_COVERAGE = (7, 6)  # coverage.py reports each function apart since 7.6 (July 2024)
 TESTS_CONTEXT = "test"  # what coverage records while a test class runs (odoo_time_limit.py switches to it)
 
@@ -135,15 +135,19 @@ def never_run(addons: dict[str, Path], profile: dict) -> dict[str, int]:
 
 
 class OdooRunner:
-    """Runs odoo-bin of a profile on temporary databases whose filestores live in a temporary data_dir."""
+    """Runs odoo-bin of a profile on temporary databases whose filestores live in a temporary data_dir (or in
+    `data_dir`, for a database of the user: jsa coverage -d). `custom`: the custom addons; installing without tests
+    (the dependencies of what is tested next), Odoo sees only those that the database is meant to hold (see
+    only_addons)."""
 
     def __init__(self, profile: dict, work_dir: Path, log_file: Path, append: bool = False,
-                 time_limit: Optional[float] = None):
-        self.profile, self.work_dir, self.log_file = profile, work_dir, log_file
+                 time_limit: Optional[float] = None, custom=(), data_dir: Optional[Path] = None):
+        self.profile, self.work_dir, self.log_file, self.custom = profile, work_dir, log_file, custom
         self.time_limit = time_limit  # minutes a test or a setUpClass may take (see odoo.install)
-        self.data_dir = work_dir / "data"
+        self.data_dir = data_dir or work_dir / "data"
         self.prefix = f"{profile['db_prefix']}_{uuid.uuid4().hex[:6]}"
         self.databases = []
+        self.measured = {}  # the last coverage_json
         # the modules are installed with their demo data, on every version (Odoo 19 no longer loads it by default):
         # tests written for a database with demo data keep passing, as on odoo.sh's development builds
         self.demo_args = odoo.demo_arguments(profile, True)
@@ -172,17 +176,22 @@ class OdooRunner:
         return odoo.installed_modules(db, modules)
 
     def run(self, db: str, install: list[str], label: str, test: list[str] = (), sources: list[Path] = (),
-            measure: bool = True, skip: list[odoo.Stuck] = ()) -> LogInfo:
+            measure: bool = True, skip: list[odoo.Stuck] = (), holding=None,
+            update: bool = False) -> LogInfo:
         """Install modules (+ run the tests of the `test` modules but those of `skip`, under coverage of `sources` if
-        `measure`), following Odoo's log live."""
+        `measure`), following Odoo's log live. `holding`: every module the database holds after an install without
+        tests, when some were already there. `update`: the modules are installed, update them."""
         python_args, odoo_args = [], []
         if test:
             if measure:
                 python_args = ["-m", "coverage", "run", "--branch", "--source", ",".join(str(s) for s in sources),
                                "--omit", ",".join(OMITTED)]
             odoo_args = ["--test-enable", "--test-tags", ",".join([f"/{m}" for m in test] + [f"-{s.spec}" for s in skip])]
-        return odoo.install(self.profile, db, install, self.data_dir, self.log_file, label, cwd=self.work_dir,
-                            python_args=python_args, odoo_args=self.demo_args + odoo_args, time_limit=self.time_limit)
+        profile = self.profile if test else only_addons(self.profile, self.custom, holding or install,
+                                                              self.work_dir / f"only_{db}")
+        return odoo.install(profile, db, install, self.data_dir, self.log_file, label, cwd=self.work_dir,
+                            python_args=python_args, odoo_args=self.demo_args + odoo_args, time_limit=self.time_limit,
+                            update=update)
 
     def coverage_json(self) -> dict:
         """What the tests ran: the lines run while a test class ran (from its setUpClass to its tearDownClass), not
@@ -192,10 +201,12 @@ class OdooRunner:
         tests_only = ["--contexts", f"^{TESTS_CONTEXT}$"] if self.time_limit else []
         subprocess.run([self.profile['python'], "-m", "coverage", "json", "-q", "-o", str(out), *tests_only],
                        cwd=self.work_dir, env=config.odoo_env(self.profile), capture_output=True)
-        return json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+        self.measured = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+        return self.measured
 
 
-def _results(runner: OdooRunner, db: str, info: LogInfo, addons: dict[str, Path], measure: bool = True) -> dict[str, Result]:
+def results_of(runner: OdooRunner, db: str, info: LogInfo, addons: dict[str, Path],
+               measure: bool = True) -> dict[str, Result]:
     coverage = module_coverage(runner.coverage_json() if measure else {}, addons)
     installed = runner.installed(db, addons)
     return {name: Result(**coverage[name], tests=info.tests[name], failed=info.failed_tests.get(name, []))
@@ -252,7 +263,7 @@ def run_whole(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRunne
     if info and info.failed:
         results.update({m: Result(NOT_INSTALLABLE, note=f"install failed ({info.culprit or 'see the log'})") for m in kept})
     elif info:
-        results.update(_results(runner, tried['db'], info, kept, measure))
+        results.update(results_of(runner, tried['db'], info, kept, measure))
         if standard_tests:
             standard_results = {m: {'tests': info.tests[m], 'failed': info.failed_tests.get(m, [])}
                                 for m in sorted(set(info.tests) | set(info.failed_tests)) if m not in graph.custom}
@@ -269,7 +280,7 @@ def run_isolated(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRu
         if deps not in snapshots and deps not in failed:
             base = max((s for s in snapshots if s <= deps), key=len, default=None)
             db = runner.new_db(f"snap{i}", template=snapshots.get(base))
-            info = runner.run(db, sorted(deps - (base or frozenset())), f"{label}: dependencies")
+            info = runner.run(db, sorted(deps - (base or frozenset())), f"{label}: dependencies", holding=deps)
             if info.failed:
                 failed[deps] = f"dependency {info.culprit or '?'} failed to install"
                 runner.drop(db)
@@ -292,7 +303,7 @@ def run_isolated(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRu
             if not info.failed:
                 odoo.record_skipped(info, skipped)
             results[module] = (Result(NOT_INSTALLABLE, note=odoo.why_it_failed(info)) if info.failed
-                               else _results(runner, db, info, {module: addons[module]})[module])
+                               else results_of(runner, db, info, {module: addons[module]})[module])
             runner.drop(db)
         typer.echo(f"   {label}: {describe(results[module])}")
         # a snapshot is kept only while a remaining addon can start from it
@@ -320,7 +331,7 @@ def measure(addons: dict[str, Path], graph: DependencyGraph, profile: dict, mode
     if not addons:
         return {}, None
     with tempfile.TemporaryDirectory(prefix="jsa_coverage_") as tmp:
-        runner = OdooRunner(profile, Path(tmp), log_file, append, time_limit)
+        runner = OdooRunner(profile, Path(tmp), log_file, append, time_limit, graph.custom)
         try:
             if mode == "whole":
                 return run_whole(addons, graph, runner, measure_coverage, standard_tests, all_or_nothing)

@@ -33,7 +33,7 @@ from typing import Any, Callable, Optional
 
 import typer
 
-from ..core import commands, config, pg
+from ..core import commands, config, odoo_db, pg
 
 STANDARD = Path(__file__).with_name("restore_steps.toml")
 
@@ -109,12 +109,6 @@ def _versions(values, label: str) -> tuple[int, ...]:
         raise typer.Exit(code=1)
 
 
-def database_version(db_name: str) -> Optional[int]:
-    """Major version of Odoo of a database (that of its module 'base': '19.0.1.3' -> 19), None if unknown."""
-    out = pg.psql(db_name, "SELECT latest_version FROM ir_module_module WHERE name = 'base';").strip()
-    return int(out.split(".")[0]) if out.split(".")[0].isdigit() else None
-
-
 def split_steps(steps: list[Step], existing: set[str], version: Optional[int] = None) -> tuple[list[Step], list[tuple[Step, str]]]:
     """Return (steps to run, [(skipped step, why)]). `version`: Odoo version of the database."""
     to_run, skipped = [], []
@@ -166,7 +160,7 @@ def run_steps(db_name: str, steps: list[Step], disabled: list[str] = (),
         typer.echo("⚠️ No sanitize step: every one is switched off (enabled = false), the database is a raw copy "
                    "(passwords, 2FA, expiration date unchanged)")
         return []
-    version = database_version(db_name) if any(step.odoo_versions for step in steps) else None
+    version = odoo_db.database_version(db_name) if any(step.odoo_versions for step in steps) else None
     to_run, skipped = split_steps(steps, _existing_objects(db_name, steps), version)
     sql_steps = [step for step in to_run if step.sql]
     if sql_steps:

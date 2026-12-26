@@ -2,6 +2,7 @@
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 from . import config, pg
 
@@ -42,6 +43,12 @@ def enterprise_modules(db_name: str) -> list[EnterpriseModule]:
 def rows(db_name: str, sql: str) -> list[dict]:
     """The rows of a query, as dicts (one psql call: the query is turned into JSON by PostgreSQL)."""
     return json.loads(pg.psql(db_name, f"SELECT COALESCE(json_agg(q), '[]'::json) FROM ({sql}) q;") or "[]")
+
+
+def database_version(db_name: str) -> Optional[int]:
+    """Major version of Odoo of a database (that of its module 'base': '19.0.1.3' -> 19), None if unknown."""
+    out = pg.psql(db_name, "SELECT latest_version FROM ir_module_module WHERE name = 'base';").strip()
+    return int(out.split(".")[0]) if out.split(".")[0].isdigit() else None
 
 
 def columns(db_name: str) -> dict[str, dict[str, str]]:

@@ -57,6 +57,23 @@ def standard_depends(profile: dict) -> dict[str, list[str]]:
             for name, manifest in read_manifests(profile_addons(profile).values(), warn=False).items()}
 
 
+def only_addons(profile: dict, custom, modules, folder: Path) -> dict:
+    """The profile where Odoo sees, of the `custom` addons, only those of `modules`: to install the dependencies of an
+    addon before testing it. Odoo installs an 'auto_install' addon by itself as soon as its dependencies are there:
+    the addon to test could already be in that database, and Odoo 19 does not run the tests of an addon already
+    installed. `folder` (made here) holds links to the custom addons to install."""
+    found = profile_addons(profile)
+    roots = {found[name].parent for name in custom if name in found}
+    paths = [p for p in profile['addons_paths'] if Path(p) not in roots]
+    wanted = [found[name] for name in modules if name in custom and name in found]
+    if wanted:  # Odoo refuses an addons path holding no addon
+        folder.mkdir(parents=True)
+        for addon in wanted:
+            (folder / addon.name).symlink_to(addon.resolve(), target_is_directory=True)
+        paths.insert(0, str(folder))
+    return {**profile, 'addons_paths': paths}
+
+
 class DependencyGraph:
     def __init__(self, depends: dict[str, list[str]], custom=()):
         self.depends = depends  # {module: direct dependencies}, standard and custom modules

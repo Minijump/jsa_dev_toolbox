@@ -345,6 +345,26 @@ The report shows both: the value per module first, then the whole one (tiles, ta
   interact). `--all` measures everything.
 - Without `-c`, the report keeps the last measures of the unchanged addons.
 
+**The coverage of one addon, in the terminal.** While you write its tests:
+```
+jsa coverage acme_sale -d my_database
+
+File                  Cover  Not covered
+models/sale_order.py    62%  45-47, 52, 60->63
+wizard/send.py         100%
+TOTAL                   71%
+
+✅ 14 tests passed (25s)
+```
+It updates the addon in that database (`-u`; installs it when it is not there), runs its tests and shows what they do
+not run, written like `coverage report --show-missing`: `45-47` are lines, `60->63` is a branch (line 60 ran but never
+went to line 63; `60->exit`: never left the function there). The percentages are counted like the report's: only the
+code inside functions, run by the tests; the standard `coverage report` also counts the imports and the fields, so it
+says more. A file with nothing but fields is not listed. A database of another Odoo version than the profile's is
+refused, nothing done to it. Without `-d`, the addon is measured in a temporary database holding only its
+dependencies, like `jsa structure -c` does per module (minutes). A test failing is named, with Odoo's log, and the
+command ends with exit code 1. The report is not changed.
+
 **Files** next to the report: `state.json` (the last results, also the cache), `runs/` (one small file per commit
 recorded with `jsa backfill`: the trend), `coverage_odoo.log` (the full Odoo log of the last measure). Every recorded
 commit is on the same charts, every Odoo version on the same curve, so the coverage on Odoo 17 and on 19 compare; a

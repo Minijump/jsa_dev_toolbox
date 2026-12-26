@@ -32,7 +32,8 @@ from typing import Optional
 import typer
 
 from ..core import config, odoo, ui
-from ..core.addons import DependencyGraph, files_digest, find_addons, read_manifests, standard_depends
+from ..core.addons import (DependencyGraph, files_digest, find_addons, only_addons, read_manifests,
+                           standard_depends)
 from ..core.pg import copy_database, createdb, drop_database
 from . import codebase, mutants, report, report_html
 
@@ -155,8 +156,9 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
         try:
             deps_db = db("deps")
             createdb(deps_db)
-            info = odoo.install(profile, deps_db, sorted(graph.dependencies(name)), data_dir, log, f"{name}: dependencies",
-                                odoo_args=demo, time_limit=time_limit)
+            dependencies = sorted(graph.dependencies(name))
+            info = odoo.install(only_addons(profile, graph.custom, dependencies, tmp / "only"), deps_db, dependencies,
+                                data_dir, log, f"{name}: dependencies", odoo_args=demo, time_limit=time_limit)
             if info.failed:
                 typer.echo(f"❌ {name}: its dependencies do not install ({info.culprit or 'see ' + str(log)})")
                 return None
