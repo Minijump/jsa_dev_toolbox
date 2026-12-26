@@ -83,10 +83,14 @@ def _coverage_html(entry: dict, change: Optional[int] = None) -> str:
             f'</span>{coverage}%{change}</span>{whole}')
 
 
-def _tests_html(entry: dict, newly: int = 0) -> str:
+def _tests_html(entry: dict, newly: int = 0, outdated: bool = False) -> str:
     """Status, tests and failures in one cell (the user, 2026-11-26: they were in three columns): per module, `newly`
-    failing since the report compared with, then the whole run when it differs."""
+    failing since the report compared with, then the whole run when it differs. outdated: the last measure was made on
+    other code (not shown)."""
     status = report.status(entry)
+    if status == 'not_measured' and outdated:
+        return ('<span class="st muted" title="Its code changed since its tests were run: no coverage until measured '
+                'again (or until the code is back)"><b>–</b>out of date</span>')
     if status == 'not_measured':
         return '<span class="st muted"><b>–</b>not measured</span>'
     if status == 'not_installable':
@@ -113,11 +117,12 @@ def _tests_html(entry: dict, newly: int = 0) -> str:
                           if skipped else '')
 
 
-def _tip(entry: dict, mutation: Optional[dict] = None, outdated: bool = False) -> str:
+def _tip(entry: dict, mutation: Optional[dict] = None, outdated: bool = False, coverage_outdated: bool = False) -> str:
     """Tooltip of an addon in the graph. mutation: the result of its last jsa mutation on today's code; outdated:
-    its result was measured on other code (not shown)."""
+    its result was measured on other code (not shown), coverage_outdated: the same for its coverage."""
     state = report.status(entry)
-    parts = [STATUS[state][0].lower()]
+    parts = ["coverage out of date (its code changed since)" if state == 'not_measured' and coverage_outdated
+             else STATUS[state][0].lower()]
     if isinstance(entry.get('coverage'), int) and entry['coverage'] >= 0:
         whole = _percent(entry.get('whole') or {})
         parts.append(f"{entry['coverage']}% coverage" + (f" (whole {whole})" if whole else ""))
@@ -345,11 +350,12 @@ def _detail(name: str, entry: dict, state: dict, used_by: list[str], enterprise:
 
 def _table(state: dict, enterprise: dict, reviewed: Optional[dict] = None, mutation: Optional[dict] = None,
            diff: Optional[dict] = None, security_before: Optional[dict] = None, reviewed_changes: Optional[dict] = None,
-           outdated: Optional[dict] = None) -> str:
+           outdated: Optional[dict] = None, coverage_outdated: list[str] = ()) -> str:
     """The addons, not folded (the user, 2026-11-26: Status, Tests and Failed in one column, Mutation next to Coverage,
     no Used by column); a click on a line shows everything about the addon (`_detail`). What changed since the report
     compared with: a new addon tagged, its coverage +/-, the tests failing since, the security findings new since.
-    `mutation`: the results of jsa mutation on today's code, `outdated` those of addons whose code changed since,
+    `mutation`: the results of jsa mutation on today's code, `outdated` those of addons whose code changed since
+    (`coverage_outdated`: the same for the coverage),
     `reviewed_changes` the [[mutation]] ids of reviewed.toml. Each line is `#addon-<name>` (its parts
     `#addon-<name>-mutation`, `-security`): a link to it opens it."""
     diff, reviewed = diff or {}, reviewed or {}
@@ -397,7 +403,7 @@ def _table(state: dict, enterprise: dict, reviewed: Optional[dict] = None, mutat
             f'data-survivors="{survivors.get(name, 0)}" data-tests="{STATUS_RANK[state_name] * 10000 - failed}" '
             f'data-loc="{entry.get("loc", 0)}" data-ent="{len(ent)}" data-security="{to_review[name]}">'
             f'<tr><td class="name">{new_tag}{E(name)}</td><td class="tight">{_coverage_html(entry, coverage_change.get(name))}</td>'
-            f'{mutation_cell}<td class="tight">{_tests_html(entry, newly.get(name, 0))}</td><td class="num">{entry.get("loc", 0):,}</td>'
+            f'{mutation_cell}<td class="tight">{_tests_html(entry, newly.get(name, 0), name in coverage_outdated)}</td><td class="num">{entry.get("loc", 0):,}</td>'
             f'<td class="num" title="{E(", ".join(ent))}">{len(ent) or ""}</td>'
             f'<td class="num" title="Security findings to review">{security_cell}</td></tr>'
             f'<tr class="detail"><td colspan="{len(columns)}">{_detail(name, entry, state, used_by[name], ent, tools)}</td></tr></tbody>')
@@ -847,7 +853,7 @@ def _graph(graphs: dict, mutation: bool = False) -> str:
             '<label><input type="checkbox" id="std"> Show standard modules</label>'
             '<label title="A link A → C is a duplicate when the graph already shows another path, e.g. A → B → C">'
             '<input type="checkbox" id="dup"> Show duplicate links<span id="dupcount"></span></label>'
-            + ('<label>Color by <select id="colorby"><option value="color" data-name="Coverage" data-none="not measured">'
+            + ('<label>Color by <select id="colorby"><option value="color" data-name="Coverage" data-none="not measured, or out of date">'
                'coverage</option><option value="mutation" data-name="Mutation score (of all the changes)" '
                'data-none="no score: not run by jsa mutation, out of date, or nothing to change">mutation score</option></select></label>' if mutation else '') +
             '<input type="search" id="gsearch" placeholder="Find an addon" aria-label="Find an addon in the graph">'
@@ -857,7 +863,7 @@ def _graph(graphs: dict, mutation: bool = False) -> str:
             + "".join(f'<div class="depgraph" id="graph-{key.replace("_", "-")}">{graphs.get(key) or ""}</div>'
                       for key in ('custom', 'all', 'custom_dup', 'all_dup')) +
             '<div class="legend"><span><span id="colorname">Coverage</span> 0%<span class="grad"></span>100%</span>'
-            '<span><i style="background:#fcfcfb;border-style:dashed"></i><span id="colornone">not measured</span></span>'
+            '<span><i style="background:#fcfcfb;border-style:dashed"></i><span id="colornone">not measured, or out of date</span></span>'
             '<span><i style="background:#fcfcfb;border:3px solid #d03b3b"></i>✖ not installable</span>'
             '<span><i class="dot">!</i>failing tests</span>'
             '<span><i style="background:#f0efec;border-radius:2px;border-color:#c3c2b7"></i>standard module</span>'
@@ -1142,7 +1148,8 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
     score = lambda name: mutation_score_all(mutation[name]) if name in mutation else None
     data = {'addons': {name: {'status': report.status(e), 'color': coverage_color(e['coverage']) if measured(e) else None,
                               'mutation': None if score(name) is None else coverage_color(score(name)),
-                              'tip': _tip(e, mutation.get(name), name in (meta.get('mutation_outdated') or {}))}
+                              'tip': _tip(e, mutation.get(name), name in (meta.get('mutation_outdated') or {}),
+                                          name in (meta.get('coverage_outdated') or ()))}
                      for name, e in state.items()},
             'enterprise': sorted({module for e in state.values() for module in e.get('enterprise') or []}),
             'duplicates': graphs.get('duplicates', [])}
@@ -1159,7 +1166,7 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
     if meta.get('measured'):
         how = (f"coverage measured per module and whole with profile <strong>{E(str(meta['profile']))}</strong>")
     elif summary['measured']:
-        how = "coverage not measured in this run: results of the last measure shown for the unchanged addons"
+        how = "coverage not measured in this run: the last measure is shown for the addons whose code did not change"
     else:
         how = "coverage not measured (run with <code>-c -p &lt;profile&gt;</code>)"
     # what is new since the report compared with: security findings (by rule) and their number gone; the changes no
@@ -1189,7 +1196,8 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
                    (dict(fresh_findings), gone_findings), survivors, meta.get('database'), stale_changes),
         _security(state, reviewed, before, off), _standard(meta.get('standard_tests')),
         _database(meta.get('database'), graphs.get('groups')),
-        _table(state, enterprise, reviewed, results, diff, before, reviewed_changes, outdated),
+        _table(state, enterprise, reviewed, results, diff, before, reviewed_changes, outdated,
+               meta.get('coverage_outdated') or ()),
         _graph(graphs, bool(results)),
         _trend(runs, events, meta.get('measures') or [], meta.get('trends'), reviewed, off, meta.get('hidden_runs') or 0),
         '<footer>Files next to this report: <code>state.json</code> (last results, reused for unchanged addons), '

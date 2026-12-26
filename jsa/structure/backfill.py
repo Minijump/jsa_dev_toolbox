@@ -314,7 +314,7 @@ def backfill(dry_run: bool = typer.Option(False, "--dry-run", help="Show the com
                 with tempfile.TemporaryDirectory(prefix="jsa_backfill_report_") as measured:
                     try:
                         # whole: one addon that cannot install fails them all, like in production (no retry without it)
-                        run = codebase.analyse(conf, in_tree, Path(measured), step.profile, profile, measure_all=True,
+                        run = codebase.analyse(conf, in_tree, Path(measured), step.profile, profile, force=True,
                                                measures=measures, trends=trends, all_or_nothing=True, overview=False)
                     except typer.Exit:  # said why: the next measures are taken
                         run = None

@@ -34,8 +34,8 @@ addons_roots = [
 #   [security]
 #   skip = ["csrf_off"]
 
-# Mutation testing of your critical addons ('jsa mutation -p <profile>'): the addons measured when none is given, and
-# the methods left out (name globs, "Class.method" or "method").
+# Mutation testing ('jsa mutation'): the addons measured when none is named (without this list: every addon), and the
+# methods left out (name globs, "Class.method" or "method").
 #   [mutation]
 #   addons = ["my_critical_addon"]
 #   skip = ["action_view_*", "SaleOrder._compute_display_name"]

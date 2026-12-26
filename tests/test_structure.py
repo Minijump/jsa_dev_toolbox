@@ -56,11 +56,28 @@ def test_fingerprints_follow_custom_dependencies(tmp_path):
     after = codebase.fingerprints(paths, graph)
     assert before["a"] != after["a"] and before["b"] != after["b"]  # b depends on a
     assert before["c"] == after["c"]
-    assert codebase.reusable({"coverage": 80, "fingerprint": "x", "coverage_mode": "whole"},
-                             {"fingerprint": "x", "coverage_mode": "whole"})
-    assert not codebase.reusable({"coverage": 80, "fingerprint": "x", "coverage_mode": "whole"},
-                                 {"fingerprint": "x", "coverage_mode": "isolated"})
-    assert not codebase.reusable({"coverage": None, "fingerprint": "x"}, {"fingerprint": "x"})
+
+
+def test_why_an_addon_is_measured_again_is_said(capsys):
+    key = {"fingerprint": "x", "schema": 2, "profile": "19", "standard_version": "c1", "coverage_rules": 7}
+    last = {"coverage": 80, **key, "odoo": 19}
+    assert codebase.out_of_date(last, key) is None
+    assert codebase.out_of_date(last, {"fingerprint": "x", "schema": 2}) is None  # without -c: only the code counts
+    for changed, why in (({"coverage": None}, codebase.NEVER), ({"fingerprint": "y"}, codebase.CHANGED),
+                         ({"standard_version": "c0"}, codebase.ODOO_CHANGED), ({"coverage_rules": 6}, codebase.RULES_CHANGED),
+                         ({"standard_version": "c0", "fingerprint": "y"}, codebase.ODOO_CHANGED),  # what concerns them all
+                         ({"profile": "17"}, "last measured with another profile")):
+        assert codebase.out_of_date({**last, **changed}, key) == why
+    codebase.say_what_runs("📊", "Coverage", ["a", "b", "c", "d"], {"d": codebase.NEVER, "a": codebase.CHANGED, "b": codebase.CHANGED})
+    codebase.say_what_runs("📊", "Coverage", ["a", "b"], dict.fromkeys("ab", codebase.ODOO_CHANGED))
+    codebase.say_what_runs("📊", "Coverage", ["a"], {})
+    assert capsys.readouterr().out.splitlines() == [
+        "📊 Coverage, 4 addons: 1 up to date, 3 to measure",
+        "   never measured: d",
+        "   changed (or an addon they depend on): a, b",
+        "📊 Coverage, 2 addons: 2 to measure",
+        "   Odoo (or enterprise) changed since their last measure: all of them",
+        "♻️ Coverage, a: up to date, nothing to measure (--force measures again)"]
 
 
 OLD = {"a": {"loc": 10, "coverage": 50, "depends": ["base"], "tests": 4, "failed": ["T.old"], "statements": 100, "covered": 50},
@@ -456,7 +473,7 @@ def test_coverage_color_is_continuous():
     assert colors == ["hsl(0,55%,58%)", "hsl(60,55%,58%)", "hsl(96,55%,58%)", "hsl(120,55%,58%)"]  # 80% is not 100%
 
 
-def test_structure_measures_per_module_then_whole(tmp_path, monkeypatch):
+def test_structure_measures_per_module_then_whole(tmp_path, monkeypatch, capsys):
     roots, out = tmp_path / "addons", tmp_path / "out"
     make_addon(roots, "a")
     make_addon(roots, "b", "{'depends': ['a']}")
@@ -468,8 +485,9 @@ def test_structure_measures_per_module_then_whole(tmp_path, monkeypatch):
             return {name: Result(60, tests=2, statements=10, covered=6, files={"m.py": "3"}) for name in addons}, None
         if options.get("all_or_nothing"):  # one addon does not install: none of them together
             return {name: Result(NOT_INSTALLABLE, note="not tested: a failed to install (all or nothing)") for name in addons}, None
-        return {"a": Result(80, tests=2, statements=10, covered=8),
-                "b": Result(70, tests=2, failed=["T.with_a"], statements=10, covered=7)}, None
+        found = {"a": Result(80, tests=2, statements=10, covered=8),
+                 "b": Result(70, tests=2, failed=["T.with_a"], statements=10, covered=7)}
+        return {name: found[name] for name in addons}, None
 
     monkeypatch.setattr(codebase.coverage, "measure", measure)
     monkeypatch.setattr(codebase.coverage, "never_run", lambda addons, profile: {name: 10 for name in addons})
@@ -493,14 +511,49 @@ def test_structure_measures_per_module_then_whole(tmp_path, monkeypatch):
     assert analyse() is None and calls == [] and report.load_state(out)[0]["b"]["whole"]["coverage"] == 70
     # b changed: measured again alone, the whole run again (the addons interact)
     (roots / "b" / "models" / "x.py").write_text("x = 1\n")
+    capsys.readouterr()
     analyse()
     assert calls == [("isolated", ["b"], False), ("whole", ["a", "b"], False)]
+    assert ("📊 Coverage, 2 addons: 1 up to date, 1 to measure\n   changed (or an addon they depend on): b\n"
+            in capsys.readouterr().out)
     # a report without -c keeps both measures of the unchanged addons
     codebase.analyse(conf, [roots], out)
     assert report.load_state(out)[0]["a"]["whole"]["coverage"] == 80
+    # another branch: b differs, c is new; without -c, b's measure is kept, not shown. Back: shown again, nothing runs
+    calls.clear()
+    (roots / "b" / "models" / "x.py").write_text("x = 2\n")
+    codebase.analyse(conf, [roots], out)
+    codebase.analyse(conf, [roots], out)  # made twice there (jsa mutation makes it too): still kept
+    state, page = report.load_state(out)[0], (out / "report.html").read_text(encoding="utf-8")
+    assert state["b"]["coverage"] is None and "whole" not in state["b"] and state["a"]["coverage"] == 60
+    assert "<b>–</b>out of date</span>" in page and "coverage out of date (its code changed since)" in page
+    assert report.load_state(out, "kept")[0]["b"]["coverage"] == 60
+    (roots / "b" / "models" / "x.py").write_text("x = 1\n")
+    codebase.analyse(conf, [roots], out)
+    state = report.load_state(out)[0]
+    assert (state["b"]["coverage"], state["b"]["whole"]["coverage"]) == (60, 70) and report.load_state(out, "kept")[0] == {}
+    assert "<b>–</b>out of date</span>" not in (out / "report.html").read_text(encoding="utf-8")
+    assert analyse() is None and calls == []
+    # a branch without b: its measure kept too; there, a is up to date but the addons together are not the same ones
+    (roots / "b").rename(tmp_path / "b")
+    analyse()
+    assert calls == [("whole", ["a"], False)] and list(report.load_state(out, "kept")[0]) == ["b"]
+    said = capsys.readouterr().out
+    assert "an addon was added or removed since the last whole run: measured whole again" in said
+    assert "nothing to measure" not in said.split("Coverage: each addon is up to date")[1]
+    (tmp_path / "b").rename(roots / "b")
+    calls.clear()
+    analyse()  # b alone up to date; together again: a's whole was measured without b
+    assert calls == [("whole", ["a", "b"], False)] and report.load_state(out)[0]["b"]["coverage"] == 60
+    # --force: also those up to date
+    calls.clear()
+    capsys.readouterr()
+    analyse(force=True)
+    assert calls == [("isolated", ["a", "b"], False), ("whole", ["a", "b"], False)]
+    assert "   up to date, measured again anyway (--force): all of them" in capsys.readouterr().out
     # all or nothing (jsa backfill): nothing installs together, whole counts as 0%, the measures per module stay
     calls.clear()
-    line = analyse(measure_all=True, all_or_nothing=True)
+    line = analyse(force=True, all_or_nothing=True)
     assert calls == [("isolated", ["a", "b"], False), ("whole", ["a", "b"], True)]
     assert (line["coverage"], line["coverage_whole"], line["not_installable_whole"]) == (60.0, 0.0, 2)
 
@@ -635,9 +688,13 @@ def test_without_a_profile_the_one_running_the_odoo_version_of_the_addons(tmp_pa
     monkeypatch.setattr(codebase, "coverage_profile_of", lambda name, conf: chosen.append(name) or {})
     monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: None)
     for profile in (None, "old"):
-        codebase.structure(coverage_enabled=True, profile=profile, standard_tests=False, measure_all=False,
-                           mutation_scope="no", database_name=None, with_code=False, open_it=False)
+        codebase.structure(coverage_enabled=True, profile=profile, standard_tests=False, force=False,
+                           with_mutation=False, database_name=None, with_code=False, open_it=False)
     assert chosen == ["new", "old"]
+    with pytest.raises(typer.Exit):  # --force alone: it would do nothing
+        codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, force=True,
+                           with_mutation=False, database_name=None, with_code=False, open_it=False)
+    assert "❌ --force needs -c or --mutation" in capsys.readouterr().out
 
 
 def test_only_jsa_structure_prints_the_overview(tmp_path, monkeypatch, capsys):

@@ -1,4 +1,5 @@
 import ast
+import importlib.metadata
 import inspect
 import json
 import sys
@@ -347,16 +348,17 @@ def test_the_reviewed_lines_matching_no_missed_change_anymore_can_go():
     assert "they can go" not in page(reviewed, {})  # jsa mutation never run: nothing said
 
 
-def test_mutation_needs_linux_and_addons(monkeypatch, capsys):
+def test_mutation_needs_linux_and_addons(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mutation.sys, "platform", "win32")
     with pytest.raises(typer.Exit):
-        mutation.mutation(["a"], "19", 0, False, None)
+        mutation.mutation(["a"], "19", 0, False)
     assert "runs on Linux only" in capsys.readouterr().out
     monkeypatch.setattr(mutation.sys, "platform", "linux")
     monkeypatch.setattr(config, "load_config", lambda required=True: {})
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path])
     with pytest.raises(typer.Exit):
-        mutation.mutation(None, "19", 0, False, None)
-    assert "Which addons?" in capsys.readouterr().out
+        mutation.mutation(None, "19", 0, False)
+    assert "❌ No installable addon in the folders of [codebase] addons_roots" in capsys.readouterr().out
 
 
 def test_mutation_without_a_profile_takes_the_one_of_the_addons_version(tmp_path, monkeypatch):
@@ -386,29 +388,31 @@ def test_a_change_no_test_notices_anymore_is_new():
     assert "new" not in first[0]  # a first measure: nothing to compare with
 
 
-def test_the_addons_named_measured_or_all(tmp_path, monkeypatch, capsys):
+def test_the_addons_named_listed_in_the_config_or_every_one(tmp_path, monkeypatch, capsys):
     for name, installable in (("a", True), ("b", True), ("off", False)):
         (tmp_path / "roots" / name).mkdir(parents=True)
         (tmp_path / "roots" / name / "__manifest__.py").write_text(f"{{'name': '{name}', 'installable': {installable}}}")
-    (tmp_path / "out" / "mutation").mkdir(parents=True)
-    for name in ("b", "gone"):  # measured before; 'gone' is no longer in the codebase
-        (tmp_path / "out" / "mutation" / f"{name}.json").write_text(json.dumps({"addon": name, "mutants": []}))
     monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path / "roots"])
-    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "out")
     conf = {"mutation": {"addons": ["a"]}}
-    assert mutation.addons_of(conf) == ["a"]  # [mutation] addons of config.toml
-    assert mutation.addons_of(conf, ["b"]) == ["b"]
-    assert mutation.addons_of(conf, scope="measured") == ["b"]
-    assert mutation.addons_of(conf, scope="all") == ["a", "b"]  # not the one that is not installable
-    for names, scope, why in ((["a"], "all", "Name the addons or give --addons, not both"),
-                              (None, "every", "'every': the addons are 'measured'")):
-        with pytest.raises(typer.Exit):
-            mutation.addons_of(conf, names, scope)
-        assert why in capsys.readouterr().out
-    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "nothing")
-    with pytest.raises(typer.Exit):
-        mutation.addons_of(conf, scope="measured")
-    assert "No addon measured by jsa mutation yet" in capsys.readouterr().out
+    assert mutation.addons_of(conf, ["b", "b"]) == ["b"] and capsys.readouterr().out == ""
+    assert mutation.addons_of(conf) == ["a"]
+    assert "those of [mutation] addons in config.toml" in capsys.readouterr().out
+    assert mutation.addons_of({}) == ["a", "b"]  # not the one that is not installable
+    assert "no [mutation] addons in config.toml: every addon" in capsys.readouterr().out
+
+
+def test_why_an_addon_is_run_again_by_jsa_mutation():
+    facts = {"code": "x", "odoo_commit": "c1", "rules": 2, "skip": []}
+    result = {"fingerprint": "k", **facts}
+    assert mutation.out_of_date(result, "k", facts) is None
+    codebase = mutation.codebase
+    for last, why in (({}, codebase.NEVER), ({**result, "code": "y"}, codebase.CHANGED),
+                      ({**result, "odoo_commit": "c0", "code": "y"}, codebase.ODOO_CHANGED),
+                      ({**result, "rules": 1}, codebase.RULES_CHANGED),
+                      ({**result, "skip": ["f"]}, "[mutation] skip of config.toml changed since"),
+                      ({"fingerprint": "k", "code": "x"}, "measured by an older jsa, and something changed since "
+                       "(their code, Odoo, or jsa itself)")):  # 0.55 or older: only the code was recorded
+        assert mutation.out_of_date(last, "other", facts) == why
 
 
 def test_structure_runs_jsa_mutation_first_then_makes_one_report(tmp_path, monkeypatch, capsys):
@@ -417,25 +421,25 @@ def test_structure_runs_jsa_mutation_first_then_makes_one_report(tmp_path, monke
     monkeypatch.setattr(mutation.sys, "platform", "linux")
     monkeypatch.setattr(config, "load_config", lambda: {"profiles": {"19": {}}})
     monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path])
-    monkeypatch.setattr(mutation, "addons_of", lambda conf, names=None, scope=None: calls.append(("addons", scope)) or ["a"])
+    monkeypatch.setattr(mutation, "addons_of", lambda conf, names=None: calls.append("addons") or ["a"])
     monkeypatch.setattr(codebase, "profile_of_addons", lambda conf, roots: calls.append("profile") or "19")
     monkeypatch.setattr(codebase, "coverage_profile_of", lambda name, conf: {"name": name})
     monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: calls.append(("report", args[3], bool(args[4]))))
     failed = []
-    monkeypatch.setattr(mutation, "measure_addons", lambda conf, names, profile, workers=0, measure_all=False:
-                        calls.append(("mutation", names, profile, measure_all)) or failed)
-    run = lambda scope, coverage=True: codebase.structure(coverage_enabled=coverage, profile=None, standard_tests=False,
-                                                          measure_all=True, mutation_scope=scope,
-                                                          database_name=None, with_code=False, open_it=False)
-    run("measured")  # the addons checked first, the profile chosen once, mutation testing, then one report
-    assert calls == [("addons", "measured"), "profile", ("mutation", ["a"], "19", True), ("report", "19", True)]
+    monkeypatch.setattr(mutation, "measure_addons", lambda conf, names, profile, workers=0, force=False:
+                        calls.append(("mutation", names, profile, force)) or failed)
+    run = lambda mutating, coverage=True, force=False: codebase.structure(
+        coverage_enabled=coverage, profile=None, standard_tests=False, with_mutation=mutating, force=force,
+        database_name=None, with_code=False, open_it=False)
+    run(True, force=True)  # the addons checked first, the profile chosen once, mutation testing, then one report
+    assert calls == ["addons", "profile", ("mutation", ["a"], "19", True), ("report", "19", True)]
     calls.clear()
-    run("no", coverage=False)  # by default: no mutation testing, no profile needed
+    run(False, coverage=False)  # by default: no mutation testing, no profile needed
     assert calls == [("report", None, False)]
     calls.clear()
     failed.append("a")  # an addon that could not be measured: the report is still made, then exit 1
     with pytest.raises(typer.Exit):
-        run("all", coverage=False)
+        run(True, coverage=False)
     assert calls[-1] == ("report", "19", False) and "❌ jsa mutation could not measure: a" in capsys.readouterr().out
 
 
@@ -467,7 +471,8 @@ def test_an_addon_with_nothing_to_change_is_measured_and_kept(tmp_path, monkeypa
         assert mutation.measure_addons({}, ["plain"], "19") == []
     out = capsys.readouterr().out
     assert "ℹ️ plain: nothing to change in its code (jsa only changes the code inside functions), no score" in out
-    assert "♻️ plain: unchanged since its last measure" in out  # kept: not made again
+    assert "🧬 Mutation testing, plain: 1 to measure\n   never measured: plain\n" in out
+    assert "♻️ Mutation testing, plain: up to date, nothing to measure" in out  # kept: not made again
     result = json.loads((tmp_path / "out" / "mutation" / "plain.json").read_text())
     section = report_html._addon_mutation("plain", result, {})
     assert "Nothing to change in its code: jsa only changes the code inside functions." in section
@@ -500,7 +505,7 @@ def test_verbose_lists_the_changes_no_test_notices_then_the_summary(tmp_path, mo
     # unchanged: its last result listed, nothing measured; a summary only once
     mutation.measure_addons({}, ["acme"], "19", verbose=True)
     out = capsys.readouterr().out
-    assert "♻️ acme" in out and out.count("score 25%") == 1
+    assert "♻️ Mutation testing, acme: up to date" in out and out.count("score 25%") == 1
     lines = out.splitlines()
     first = next(i for i, line in enumerate(lines) if "no test fails if" in line)
     assert lines[first + 1:first + 7] == [
@@ -511,7 +516,9 @@ def test_verbose_lists_the_changes_no_test_notices_then_the_summary(tmp_path, mo
         "🔎 acme: 1 change(s) noticed by the tests, 3 not noticed, 1 not reached by any test: score 25%"]
     # several addons: the summaries together at the end
     mutation.measure_addons({}, ["acme", "other"], "19", verbose=True)
-    end = capsys.readouterr().out.rstrip().splitlines()[-2:]
+    lines = capsys.readouterr().out.rstrip().splitlines()
+    assert lines[:2] == ["🧬 Mutation testing, 2 addons: 1 up to date, 1 to measure", "   never measured: other"]
+    end = lines[-2:]
     assert end[0].startswith("🔎 acme: ") and end[1].startswith("🔎 other: ") and end[1].endswith("(1m05s)")
 
 
@@ -559,3 +566,19 @@ def test_a_stuck_copy_is_stopped_with_the_browser_it_started(monkeypatch):
     time.sleep(0.2)
     assert browsers() == []
     assert driver.in_child(lambda: 1 / 0, 10, database)[0] == "crash"
+
+
+@pytest.mark.skipif(tuple(int(n) for n in importlib.metadata.version("typer").split(".")[:2]) < (0, 16),
+                    reason="needs the typer version asked by pyproject.toml")
+def test_the_options_of_before_are_refused(monkeypatch):
+    # --all, --addons and the values of --mutation (0.47 to 0.55): an error, nothing runs
+    from typer.testing import CliRunner
+    app = typer.Typer()
+    for feature in (mutation, mutation.codebase):
+        feature.register(app)
+    monkeypatch.setattr(config, "load_config", lambda: pytest.fail("it ran"))
+    for args in (["mutation", "a", "--all"], ["mutation", "--addons", "all"], ["structure", "-c", "--all"],
+                 ["structure", "--mutation", "measured"]):
+        assert CliRunner().invoke(app, args).exit_code == 2, args
+    shown = CliRunner().invoke(app, ["structure", "--help"], env={"COLUMNS": "200"}).output
+    assert "--force" in shown and "[mutation] addons of config.toml" in shown and "--all" not in shown

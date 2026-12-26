@@ -204,8 +204,8 @@ def test_structure_scans_the_database_then_makes_the_report(tmp_path, monkeypatc
     monkeypatch.setattr(codebase, "profile_of_addons", lambda conf, roots: calls.append("profile") or "19")
     monkeypatch.setattr(database, "scan", lambda db, name, profile, roots, out, with_code: calls.append(("scan", db, name, with_code)))
     monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: calls.append(("report", args[3])))
-    run = lambda db: codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, measure_all=False,
-                                        mutation_scope="no", database_name=db, with_code=False, open_it=False)
+    run = lambda db: codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, force=False,
+                                        with_mutation=False, database_name=db, with_code=False, open_it=False)
     run("prod")
     assert calls == ["profile", ("scan", "prod", "19", False), ("report", "19")]
     calls.clear()
@@ -285,8 +285,8 @@ def test_compare_needs_a_database(monkeypatch, capsys):
     monkeypatch.setattr(config, "load_config", lambda: {})
     monkeypatch.setattr(config, "addons_roots", lambda conf: [config.TOOLBOX_DIR])
     with pytest.raises(typer.Exit):
-        codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, measure_all=False,
-                           mutation_scope="no", database_name=None, with_code=True, open_it=False)
+        codebase.structure(coverage_enabled=False, profile=None, standard_tests=False, force=False,
+                           with_mutation=False, database_name=None, with_code=True, open_it=False)
     assert "--compare needs -d <database>" in capsys.readouterr().out
 
 

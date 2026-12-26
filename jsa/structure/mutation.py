@@ -15,7 +15,7 @@ How (the prototype measured it: 2 to 3 minutes for an addon of 800 lines, 4 work
    mutant on (the values Odoo computed while installing, e.g. on demo data, were computed by the original code: a test
    reading them might have noticed): slower, but few.
 Results in codebase_analysis/mutation/<addon>.json, shown by the report of 'jsa structure' (made again at the end).
-An addon whose code (and that of its custom dependencies), Odoo and rules did not change keeps its results (--all).
+An addon whose code (and that of its custom dependencies), Odoo and rules did not change keeps its results (--force).
 """
 import hashlib
 import json
@@ -86,11 +86,29 @@ def settings(conf: dict) -> dict:
     return {key: section.get(key, []) for key in KEYS}
 
 
-def fingerprint(name: str, addons: dict[str, Path], graph: DependencyGraph, profile: dict, skip: list[str]) -> str:
-    """Changes when the addon, a custom addon it depends on, Odoo, the rules of the mutants or `skip` change."""
-    parts = [files_digest(addons[dep]) for dep in sorted(graph.closure([name]) & addons.keys())]
-    parts += [odoo.source_version(profile), str(mutants.RULES_VERSION), json.dumps(sorted(skip))]
+def fingerprint(name: str, own: dict[str, str], graph: DependencyGraph, version: str, skip: list[str]) -> str:
+    """Changes when the addon, a custom addon it depends on, Odoo (`version`), the rules of the mutants or `skip` change.
+    own: the files_digest of each custom addon."""
+    parts = [own[dep] for dep in sorted(graph.closure([name]) & own.keys())]
+    parts += [version, str(mutants.RULES_VERSION), json.dumps(sorted(skip))]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+# what a result was measured with, kept in it (facts): why it is out of date
+WHY = {'rules': codebase.RULES_CHANGED, 'skip': "[mutation] skip of config.toml changed since",
+       'odoo_commit': codebase.ODOO_CHANGED, 'code': codebase.CHANGED}
+
+
+def out_of_date(result: dict, key: str, facts: dict) -> Optional[str]:
+    """Why the last result of an addon cannot be kept, None when it can (its fingerprint is `key`)."""
+    if not result:
+        return codebase.NEVER
+    if result.get('browser_tests'):  # jsa 0.54 or older
+        return "their tours were not run by the jsa of that time"
+    if result.get('fingerprint') == key:
+        return None
+    return next((why for fact, why in WHY.items() if fact in result and result[fact] != facts[fact]),
+                "measured by an older jsa, and something changed since (their code, Odoo, or jsa itself)")
 
 
 def load(name: str) -> dict:
@@ -285,7 +303,6 @@ def check_again(name, survivors, every_test, mutated, deps_db, data_dir, log, de
 
 # ---------- command ----------
 
-SCOPES = ("measured", "all")  # --addons of jsa mutation, --mutation of jsa structure
 NOTHING_TO_CHANGE = "nothing to change in its code (jsa only changes the code inside functions)"
 
 
@@ -295,52 +312,42 @@ def require_linux():
         raise typer.Exit(code=1)
 
 
-def addons_of(conf: dict, names: Optional[list[str]] = None, scope: Optional[str] = None) -> list[str]:
-    """The addons to measure: those named, or of `scope` (the user's request 2026-12-06): 'measured' = those jsa
-    mutation already measured, 'all' = every installable addon; else [mutation] addons of config.toml."""
-    if names and scope:
-        typer.echo("❌ Name the addons or give --addons, not both")
-        raise typer.Exit(code=1)
-    if scope and scope not in SCOPES:
-        typer.echo(f"❌ {scope!r}: the addons are 'measured' (those jsa mutation already measured) or 'all'")
-        raise typer.Exit(code=1)
-    found = find_addons(config.addons_roots(conf))
-    manifests = read_manifests(found, warn=False)
-    if scope == 'measured':
-        names = [name for name in sorted(report.load_mutation(config.ANALYSIS_DIR)) if name in manifests]
-        if not names:
-            typer.echo("❌ No addon measured by jsa mutation yet: name some, or use 'all'")
-            raise typer.Exit(code=1)
-    elif scope == 'all':
-        names = [name for name in sorted(manifests) if manifests[name].get('installable', True)]
-    names = names or settings(conf)['addons']
+def addons_of(conf: dict, names: Optional[list[str]] = None) -> list[str]:
+    """The addons of a run: those named, else [mutation] addons of config.toml, else every installable addon (said).
+    Those up to date are left out later (measure_addons)."""
+    if names:
+        return list(dict.fromkeys(names))
+    if listed := list(dict.fromkeys(settings(conf)['addons'])):
+        typer.echo("🧬 No addon named: those of [mutation] addons in config.toml")
+        return listed
+    manifests = read_manifests(find_addons(config.addons_roots(conf)), warn=False)
+    names = [name for name in sorted(manifests) if manifests[name].get('installable', True)]
     if not names:
-        typer.echo("❌ Which addons? jsa mutation <addon>..., --addons measured|all, or [mutation] addons = [...] in "
-                   "config.toml")
+        typer.echo("❌ No installable addon in the folders of [codebase] addons_roots")
         raise typer.Exit(code=1)
+    typer.echo("🧬 No addon named, no [mutation] addons in config.toml: every addon")
     return names
 
 
 def mutation(
     names: Optional[list[str]] = typer.Argument(None, metavar="[ADDON]...", help="The addons to measure (default: "
-                                                "\\[mutation] addons of config.toml)"),  # \\[: not markup
+                                                "\\[mutation] addons of config.toml, else every addon)"),  # \\[: not markup
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="Profile key from config.toml \\[profiles] "
                                           "(by default: the only one running the Odoo version of your addons)"),
     workers: int = typer.Option(0, "--workers", "-w", help="Tests run in parallel (default: half the processors, 4 at "
                                 "most); each one is an Odoo with its own database"),
-    measure_all: bool = typer.Option(False, "--all", "-a", help="Measure again the addons that did not change"),
-    scope: Optional[str] = typer.Option(None, "--addons", help="Instead of naming them: 'measured' (the addons jsa "
-                                        "mutation already measured) or 'all' (every addon)"),
+    force: bool = typer.Option(False, "--force", "-f", help="Also measure the addons whose last result is up to date"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="List here the changes no test notices (also those of "
                                  "an addon that did not change, from its last measure), then the summary"),
 ):
-    """Find what the tests of critical addons run without checking it (mutation testing): each small change of their
-    code that no test notices is listed in the report. Linux only (WSL)."""
+    """Find what the tests of your addons run without checking it (mutation testing): each small change of their
+    code that no test notices is listed in the report. Only the addons never measured or out of date are measured, each
+    result saved as soon as it is there: a long run can be stopped (Ctrl-C) and continued later. Linux only (WSL)."""
     require_linux()
     conf = config.load_config()
-    names = addons_of(conf, names, scope)
+    names = addons_of(conf, names)
     profile = profile or codebase.profile_of_addons(conf, config.addons_roots(conf))
-    failed = measure_addons(conf, names, profile, workers, measure_all, verbose)
+    failed = measure_addons(conf, names, profile, workers, force, verbose)
     codebase.analyse(conf, config.addons_roots(conf), config.ANALYSIS_DIR, overview=False)  # mutation lines only
     typer.echo(f"✅ Report updated, with the changes not noticed: {config.ANALYSIS_DIR / report.REPORT_FILE} "
                "(open it with: jsa report)")
@@ -348,10 +355,10 @@ def mutation(
         raise typer.Exit(code=1)
 
 
-def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0, measure_all: bool = False,
+def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0, force: bool = False,
                    verbose: bool = False) -> list[str]:
-    """Mutation testing of the addons `names` with the profile named `profile` (those unchanged since their last
-    measure kept, unless measure_all); no report (the caller makes it). `verbose`: the changes no test notices listed
+    """Mutation testing of the addons `names` with the profile named `profile` (those up to date kept, unless `force`;
+    what is measured and why said first); no report (the caller makes it). `verbose`: the changes no test notices listed
     before the summary of each addon; the summaries again at the end when there are several. Returns the addons that
     could not be measured."""
     reviewed = security.load_reviewed(config.REVIEWED_FILE, 'mutation')  # a mistake there stops before anything runs
@@ -365,39 +372,43 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
     if unknown:
         typer.echo(f"❌ Not a custom addon of [codebase] addons_roots: {', '.join(unknown)}")
         raise typer.Exit(code=1)
-    if len(names) > 1:
-        typer.echo(f"🧬 Mutation testing of {len(names)} addons: {', '.join(names)} (those unchanged since their last "
-                   "measure are kept)")
     odoo_profile = config.load_profile(profile, conf)
     graph = DependencyGraph({**standard_depends(odoo_profile), **{n: m.get('depends', []) for n, m in manifests.items()}},
                             custom=addons)
     workers = workers or max(1, min(4, (os.cpu_count() or 2) // 2))
     time_limit = codebase.test_timeout(conf, warn=True)
-    code = codebase.fingerprints(addons, graph)  # the report shows a result only on the code it was measured on
-    failed = []
+    own = {name: files_digest(path) for name, path in addons.items()}
+    version = odoo.source_version(odoo_profile)
+    code = codebase.fingerprints(addons, graph, own)  # the report shows a result only on the code it was measured on
+    facts = {name: {'code': code[name], 'odoo_commit': version, 'rules': mutants.RULES_VERSION,
+                    'skip': sorted(chosen['skip'])} for name in names}
+    keys = {name: fingerprint(name, own, graph, version, chosen['skip']) for name in names}
+    why = {name: reason for name in names
+           if (reason := out_of_date(load(name), keys[name], facts[name])
+               or (f"{codebase.FORCED} (--force)" if force else None))}
+    codebase.say_what_runs("🧬", "Mutation testing", names, why)
+    failed, rank = [], 0
     for name in names:
-        key = fingerprint(name, addons, graph, odoo_profile, chosen['skip'])
         previous = load(name)
-        # browser_tests: jsa 0.54 or older did not run the web tests of the addon
-        if previous.get('fingerprint') == key and not measure_all and not previous.get('browser_tests'):
-            typer.echo(f"♻️ {name}: unchanged since its last measure ({previous.get('date', '?')[:16]}), kept (--all "
-                       "measures it again)")
-            if previous.get('code') != code[name]:  # measured by jsa 0.46 or older: its code was not recorded
-                (results_dir() / f"{name}.json").write_text(json.dumps({**previous, 'code': code[name]}, indent=1),
+        if name not in why:
+            if any(previous.get(fact) != value for fact, value in facts[name].items()):  # by an older jsa: not recorded
+                (results_dir() / f"{name}.json").write_text(json.dumps({**previous, **facts[name]}, indent=1),
                                                             encoding="utf-8")
             if verbose and previous.get('mutants'):
                 show_survivors(name, previous, reviewed)
                 summaries.append(summary(name, previous))
                 typer.echo(summaries[-1])
             continue
-        typer.echo(f"🧬 {name}: mutation testing with profile '{profile}', {workers} worker(s)")
+        rank += 1
+        typer.echo(f"🧬 {f'[{rank}/{len(why)}] ' if len(why) > 1 else ''}{name}: mutation testing with profile "
+                   f"'{profile}', {workers} worker(s)")
         result = measure(name, addons, graph, odoo_profile, chosen['skip'], workers, time_limit)
         if result is None:
             failed.append(name)
             continue
         now = datetime.now().isoformat(timespec='seconds')
         result = {'addon': name, 'date': now, 'profile': profile, 'odoo': odoo.major_version(odoo_profile),
-                  'fingerprint': key, 'code': code[name], **result}
+                  'fingerprint': keys[name], **facts[name], **result}
         counts = report_html.mutation_counts(result)
         result['runs'] = previous.get('runs', []) + [{'date': now, **counts}]
         mark_new(result['mutants'], previous)

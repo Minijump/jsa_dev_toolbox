@@ -181,16 +181,43 @@ def enterprise_modules(conf: dict) -> Optional[set[str]]:
 # ---------- only re-run what changed ----------
 
 
-def fingerprints(addons: dict[str, Path], graph: DependencyGraph) -> dict[str, str]:
-    """Changes when the addon or one of its custom dependencies changes."""
-    own = {name: files_digest(path) for name, path in addons.items()}
+def fingerprints(addons: dict[str, Path], graph: DependencyGraph, own: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """Changes when the addon or one of its custom dependencies changes. own: their files_digest, when already read."""
+    own = own or {name: files_digest(path) for name, path in addons.items()}
     return {name: hashlib.sha256("".join(own[d] for d in sorted(graph.closure([name]) & own.keys())).encode()).hexdigest()
             for name in addons}
 
 
-def reusable(previous: dict, key: dict) -> bool:
-    """A previous measure can be reused if it was made on the same code, with the same profile and rules."""
-    return previous.get('coverage') is not None and all(previous.get(k) == v for k, v in key.items())
+# why an addon is measured again, said before running (the user, 2026-12-26: "sometimes it ran everything back, sometimes
+# only the unmeasured"). First what concerns every addon, then the addon itself
+NEVER = "never measured"
+CHANGED = "changed (or an addon they depend on)"
+ODOO_CHANGED = "Odoo (or enterprise) changed since their last measure"
+RULES_CHANGED = "jsa measures differently since its last update"
+FORCED = "up to date, measured again anyway"
+WHY = {'schema': RULES_CHANGED, 'coverage_rules': RULES_CHANGED, 'profile': "last measured with another profile",
+       'standard_version': ODOO_CHANGED, 'fingerprint': CHANGED}
+
+
+def out_of_date(last: dict, key: dict) -> Optional[str]:
+    """Why the last coverage of an addon cannot be reused, None when it can: measured on the same code, with the same
+    profile, Odoo and rules (without -c, `key` holds the code only)."""
+    if last.get('coverage') is None:
+        return NEVER
+    return next((why for field, why in WHY.items() if field in key and last.get(field) != key[field]), None)
+
+
+def say_what_runs(icon: str, title: str, names: list[str], why: dict[str, str]):
+    """Which of the addons `names` are measured now, and why: `why` = {addon to measure: the reason}."""
+    who = names[0] if len(names) == 1 else ui.plural(len(names), 'addon')
+    if not why:
+        typer.echo(f"♻️ {title}, {who}: up to date, nothing to measure (--force measures again)")
+        return
+    kept = len(names) - len(why)
+    typer.echo(f"{icon} {title}, {who}: " + (f"{kept} up to date, " if kept else "") + f"{len(why)} to measure")
+    for reason in dict.fromkeys(why.values()):
+        found = [name for name in names if why.get(name) == reason]
+        typer.echo(f"   {reason}: {'all of them' if len(found) == len(names) > 1 else ', '.join(found)}")
 
 
 # ---------- command ----------
@@ -204,9 +231,10 @@ def structure(
                                           "of your addons)"),
     standard_tests: bool = typer.Option(False, "--standard-tests", help="With -c: also run the tests of the standard modules "
                                         "your addons need, with your addons installed, like odoo.sh (in the whole run; long)"),
-    measure_all: bool = typer.Option(False, "--all", "-a", help="Measure every addon, even those unchanged since the last measure"),
-    mutation_scope: str = typer.Option("no", "--mutation", help="Also run jsa mutation first (Linux / WSL): 'measured' "
-                                       "(the addons it already measured) or 'all' (every addon); 'no' by default"),
+    with_mutation: bool = typer.Option(False, "--mutation", help="Also run jsa mutation first, on the same addons as "
+                                       "without a name: \\[mutation] addons of config.toml, else every addon (Linux / WSL)"),
+    force: bool = typer.Option(False, "--force", "-f", help="With -c or --mutation: also measure the addons whose last "
+                               "measure is up to date"),
     database_name: Optional[str] = typer.Option(None, "--database", "-d", help="Also scan this database (read only): "
                                                 "what it holds that the code does not, its enterprise modules, its "
                                                 "groups and access rights"),
@@ -219,8 +247,8 @@ def structure(
     With --coverage / -c, also run the tests of the addons under coverage (creates and drops temporary databases),
     two ways: each addon alone on a database with only its dependencies (per module: catches missing dependencies),
     then all of them together (whole: like production, catches what breaks only with the others). Per module, the
-    addons unchanged since the last measure (same code, same Odoo commit) keep their previous result; the whole run
-    is made again when anything changed.
+    addons whose last measure is up to date (same code, same Odoo commit) keep it; the whole run is made again when
+    anything changed.
     """
     conf = config.load_config()
     measures = measures_from_config(conf)
@@ -235,25 +263,27 @@ def structure(
     if standard_tests and not coverage_enabled:
         typer.echo("❌ --standard-tests needs --coverage/-c.")
         raise typer.Exit(code=1)
+    if force and not (coverage_enabled or with_mutation):
+        typer.echo("❌ --force needs -c or --mutation: nothing is measured without them.")
+        raise typer.Exit(code=1)
     if with_code and not database_name:
         typer.echo("❌ --compare needs -d <database>.")
         raise typer.Exit(code=1)
     if database_name and not pg.exists(database_name):
         typer.echo(f"❌ No database '{database_name}' (jsa list shows them)")
         raise typer.Exit(code=1)
-    mutating = mutation_scope != "no"
-    if mutating:
+    if with_mutation:
         from . import mutation  # it imports this module
         mutation.require_linux()
-        names = mutation.addons_of(conf, scope=mutation_scope)  # checked before anything runs
-    if coverage_enabled or mutating or database_name:
+        names = mutation.addons_of(conf)  # checked before anything runs
+    if coverage_enabled or with_mutation or database_name:
         profile = profile or profile_of_addons(conf, roots)
     coverage_profile = coverage_profile_of(profile, conf) if coverage_enabled else None
-    failed = mutation.measure_addons(conf, names, profile, measure_all=measure_all) if mutating else []
+    failed = mutation.measure_addons(conf, names, profile, force=force) if with_mutation else []
     if database_name:  # saved: the report shows the last database scanned (also when made again without -d)
         database.scan(database_name, profile, config.load_profile(profile, conf), roots, config.ANALYSIS_DIR, with_code)
     analyse(conf, roots, config.ANALYSIS_DIR, profile, coverage_profile,
-            measure_all or standard_tests, standard_tests, measures, trends)  # --standard-tests: a full run is asked for
+            force or standard_tests, standard_tests, measures, trends)  # --standard-tests: a full run is asked for
     if open_it:
         open_report()
     else:
@@ -323,7 +353,7 @@ def coverage_profile_of(name: str, conf: dict) -> dict:
 
 
 def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str] = None,
-            coverage_profile: Optional[dict] = None, measure_all: bool = False, standard_tests: bool = False,
+            coverage_profile: Optional[dict] = None, force: bool = False, standard_tests: bool = False,
             measures: list[Measure] = (), trends: Optional[dict] = None, all_or_nothing: bool = False,
             overview: bool = True) -> Optional[dict]:
     """What 'jsa structure' does: the report of the addons of `roots`, written in `out_dir` (state.json,
@@ -347,17 +377,20 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
     graph = DependencyGraph({**std_depends, **dependencies}, custom=addons)
     prints = fingerprints(addons, graph)
 
-    previous, _ = report.load_state(out_dir)
+    # the last measure of each addon: of the last report, else the one kept when its code changed (or when it was not in
+    # the codebase: another branch), shown again when the code is back
+    last = {**report.load_state(out_dir, 'kept')[0],
+            **{name: e for name, e in report.load_state(out_dir)[0].items() if e.get('coverage') is not None}}
     state_extra = {name: {'fingerprint': prints[name], 'schema': report.SCHEMA} for name in addons}
     results: dict[str, Optional[coverage.Result]] = {}  # per module
     whole: dict[str, dict] = {}  # all the addons together: 'whole' in the state of each addon
     run = None  # set when addons are measured now
     standard = None  # results of the tests of the standard modules, when run now
     if not coverage_profile:
-        # no measure: keep the previous one for the unchanged addons
+        # no measure: the last one is shown for the addons whose code is the one measured
         for name in addons:
-            prev = previous.get(name, {})
-            if reusable(prev, state_extra[name]):
+            prev = last.get(name, {})
+            if not out_of_date(prev, state_extra[name]):
                 results[name] = coverage.Result.from_state(prev)
                 state_extra[name].update({k: prev.get(k) for k in ('profile', 'standard_version', 'coverage_rules', 'odoo')})
                 if prev.get('whole'):
@@ -374,21 +407,29 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
         together: dict[str, coverage.Result] = {}
         for name in addons.keys() - installable.keys():
             results[name] = together[name] = coverage.Result(coverage.NOT_INSTALLABLE, note="marked as not installable")
-        unchanged = [name for name in installable if reusable(previous.get(name, {}), state_extra[name])]
-        # per module: each unchanged addon keeps its result. whole: the addons interact, any change runs it again
-        keep = [] if measure_all else unchanged
-        for name in keep:
-            results[name] = coverage.Result.from_state(previous[name])
-        if keep:
-            typer.echo(f"♻️ {len(keep)} unchanged addon(s) keep their previous measure (use --all to measure everything)")
-        to_measure = {name: path for name, path in installable.items() if name not in keep}
-        if not to_measure and all(previous[name].get('whole') for name in keep):
-            together.update({name: coverage.Result.from_state(previous[name]['whole']) for name in keep})
+        # per module: an addon whose last result is up to date keeps it. whole: the addons interact, any change runs it
+        # again, also an addon added or removed (`all_code`)
+        forced = f"{FORCED} ({'--standard-tests' if standard_tests else '--force'})" if force else None
+        why = {name: reason for name in sorted(installable)
+               if (reason := out_of_date(last.get(name, {}), state_extra[name]) or forced)}
+        for name in installable.keys() - why.keys():
+            results[name] = coverage.Result.from_state(last[name])
+        to_measure = {name: installable[name] for name in why}
+        all_code = hashlib.sha256("".join(f"{name}={prints[name]}\n" for name in sorted(installable)).encode()).hexdigest()
+        kept_whole = {name: last[name].get('whole') for name in installable.keys() - why.keys()}
+        # (without 'all_code': measured by jsa 0.55 or older, trusted)
+        same_addons = all(w and w.get('all_code', all_code) == all_code for w in kept_whole.values())
+        if overview and (why or same_addons):
+            say_what_runs("📊", "Coverage", sorted(installable), why)
+        if not to_measure and same_addons:
+            together.update({name: coverage.Result.from_state(w) for name, w in kept_whole.items()})
         else:
             log_file = out_dir / "coverage_odoo.log"
-            typer.echo(f"📊 Measuring the coverage per module ({len(to_measure)} addon(s), each alone with its "
-                       f"dependencies), then whole (the {len(installable)} addons together); each test and setUpClass "
-                       f"{test_timeout(conf):g} min at most (Odoo log: {log_file})")
+            typer.echo((f"📊 Measuring the coverage per module ({ui.plural(len(to_measure), 'addon')}, each alone with its "
+                        f"dependencies), then whole (the {len(installable)} addons together)" if to_measure else
+                        "📊 Coverage: each addon is up to date, but an addon was added or removed since the last whole "
+                        "run: measured whole again")
+                       + f"; each test and setUpClass {test_timeout(conf):g} min at most (Odoo log: {log_file})")
             if to_measure:
                 measured, _ = coverage.measure(to_measure, graph, coverage_profile, "isolated", log_file,
                                                time_limit=test_timeout(conf))
@@ -412,7 +453,7 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
         if lacking:
             typer.echo(f"⚠️ {ui.plural(len(lacking), 'browser test')} (tours) skipped in "
                        f"{ui.plural(len({name for name, _ in lacking}), 'addon')}: {', '.join(sorted({w for _, w in lacking}))}. "
-                       "'jsa doctor' says what to install, then measure again with --all")
+                       "'jsa doctor' says what to install, then measure again with --force")
         # their tests never ran: 0% covered, weighed with what coverage would have measured in them
         unweighed = {name: addons[name] for name in addons
                      if any(r.coverage == coverage.NOT_INSTALLABLE and not r.statements for r in (results[name], together[name]))}
@@ -422,7 +463,8 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
                     if table[name].coverage == coverage.NOT_INSTALLABLE and not table[name].statements:
                         table[name] = replace(table[name], statements=statements, covered=0)
         # the whole run in the state: no uncovered lines (the page shows those of the measure per module)
-        whole = {name: {k: v for k, v in asdict(r).items() if k != 'files'} for name, r in together.items()}
+        whole = {name: {**{k: v for k, v in asdict(r).items() if k != 'files'}, 'all_code': all_code}
+                 for name, r in together.items()}
 
     for name, measure in whole.items():  # added after the cache decisions, like what follows
         state_extra[name]['whole'] = measure
@@ -444,9 +486,12 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
         failed = sum(len(r['failed']) for r in standard.values())
         typer.echo(f"{'⚠️' if failed else '✅'} Standard modules: {sum(r['tests'] for r in standard.values())} test(s) "
                    f"in {len(standard)} module(s), {failed} failed")
+    # the last measures not shown: their code changed, or the addon is not here (another branch)
+    kept = {name: {k: v for k, v in entry.items() if k not in ('loc', 'depends', 'enterprise', 'security')}
+            for name, entry in last.items() if results.get(name) is None}
     return report.write_reports(loc, dependencies, results, out_dir, state_extra, run, standard,
                                 count_measures(addons, measures), trends, reviewed, reviewed_changes, off, branch_of(roots),
-                                overview)
+                                overview, kept)
 
 
 def open_report():

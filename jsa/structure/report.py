@@ -352,7 +352,7 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
                   extra: Optional[dict] = None, run: Optional[dict] = None, standard: Optional[dict] = None,
                   measures: Optional[dict] = None, trends: Optional[dict] = None, reviewed: Optional[dict] = None,
                   reviewed_changes: Optional[dict] = None, security_off: Optional[list] = None,
-                  branch: Optional[dict] = None, overview: bool = True) -> Optional[dict]:
+                  branch: Optional[dict] = None, overview: bool = True, kept: Optional[dict] = None) -> Optional[dict]:
     """`run` describes a coverage run ({'profile', 'odoo', 'code_date'}) when addons were measured now: its record
     (what jsa backfill keeps of a commit: the totals, measures...) is returned, None when nothing was measured.
     `branch`: the git branch of the code (codebase.branch_of): the trend shows the recorded commits of that branch.
@@ -365,7 +365,9 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
     `trends`: [report] trends / trends_open of config.toml, the charts shown and unfolded (none: the default).
     `reviewed`: the security findings found fine ({id: reason}, reviewed.toml). `reviewed_changes`: the same for the
     changes of 'jsa mutation' that no test notices ([[mutation]]), whose results are read in out_dir/mutation/.
-    `security_off`: the security rules switched off in config.toml ([security] skip)."""
+    `security_off`: the security rules switched off in config.toml ([security] skip).
+    `kept`: the last measures not shown ({addon: measure}): their code changed since, or the addon is not here (another
+    branch). Kept in the state, shown again when the code is back (like the results of jsa mutation)."""
     reviewed, security_off = reviewed or {}, security_off or []
     out_dir.mkdir(parents=True, exist_ok=True)
     old, old_date = load_state(out_dir)
@@ -411,11 +413,12 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
                                'measures': list(measures or {}), 'trends': trends or {}, 'reviewed': reviewed,
                                'security_before': before, 'mutation': mutation, 'mutation_outdated': outdated,
                                'reviewed_changes': reviewed_changes or {}, 'security_off': security_off,
-                               'database': scan})
+                               'coverage_outdated': sorted((kept or {}).keys() & new.keys()), 'database': scan})
     (out_dir / REPORT_FILE).write_text(html, encoding='utf-8')
     (out_dir / STATE_FILE).write_text(json.dumps({'schema': SCHEMA, 'generated_at': now, 'addons': new,
                                                   'standard_tests': standard_tests, 'baseline': old,
-                                                  'baseline_date': old_date}, indent=1), encoding='utf-8')
+                                                  'baseline_date': old_date, 'kept': kept or {}}, indent=1),
+                                      encoding='utf-8')
     if outdated:
         typer.echo(f"🧬 Mutation testing out of date, not shown (their code changed): {', '.join(sorted(outdated))}; "
                    "shown again once measured again (jsa mutation) or when the code is back")

@@ -194,8 +194,9 @@ about an addon is in its line), the dependency graph, then the trends.
 - **The dependency graph**, with or without the standard modules. Color = coverage, size = lines of code, ✖ = not
   installable, ! = failing tests. "Duplicate links" (A → C when A → B → C already shows it) are hidden unless asked.
   Once `jsa mutation` was run, "Color by" offers the mutation score instead of the coverage (of all the changes, the
-  same colors). An addon without a value for the measure chosen is blank with a dashed border: no coverage measured,
-  or no mutation score (never measured, out of date, or nothing to change; its tooltip says which). "Download
+  same colors). An addon without a value for the measure chosen is blank with a dashed border: no coverage
+  (never measured, or out of date), or no mutation score (never measured, out of date, or nothing to change); its
+  tooltip says which. "Download
   image" saves the graph as shown.
 
 ![Dependency graph](images/report_graph.png)
@@ -342,13 +343,30 @@ The report shows both: the value per module first, then the whole one (tiles, ta
   where Odoo runs, so in WSL, and `websocket-client` in the Python of the profile: without them Odoo skips every tour,
   and the code only they run counts as not covered. `jsa doctor` says what is missing. Chrome on Ubuntu:
   `wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb`, then
-  `sudo apt install ./google-chrome-stable_current_amd64.deb`. Then measure again with `--all`.
+  `sudo apt install ./google-chrome-stable_current_amd64.deb`. Then measure again with `--force`.
 - Not measured: tests, manifests, `__init__.py`, hooks and migration scripts, which only run when a module is
   installed, upgraded or uninstalled.
-- Only what changed is measured again: per module, an addon keeps its last result while its code, its custom
-  dependencies and the Odoo commit are the same; the whole run is made again when anything changed (the addons
-  interact). `--all` measures everything.
-- Without `-c`, the report keeps the last measures of the unchanged addons.
+- **What is measured again** (`jsa structure -c`, and `jsa mutation` below): only the addons whose last result is out
+  of date, or that have none. jsa says which ones and why before running:
+  ```
+  📊 Coverage, 45 addons: 41 up to date, 4 to measure
+     never measured: acme_new
+     changed (or an addon they depend on): acme_base, acme_sale, acme_stock
+  ```
+
+  | What changed | What is measured again |
+  |---|---|
+  | a file of an addon (any of them, a translation too) | that addon, and the custom addons that depend on it |
+  | the Odoo or enterprise code (`git pull`) | every addon |
+  | how jsa measures (after some `jsa update`) | every addon |
+  | the profile (coverage), `[mutation] skip` (mutation testing) | every addon |
+
+  With `-c`, the whole run is also made again when anything changed, an addon added or removed included (the addons
+  interact). `-f`, `--force`: also measure the addons that are up to date (with `-c` and `--mutation` together: both).
+  `jsa coverage <addon>` always runs, and saves nothing.
+- The last result of each addon is kept when its code changes (another branch, a commit), but not shown: the report
+  says "out of date". It is shown again when the code is back, or replaced once measured again. So `jsa structure`
+  without `-c` shows the coverage of the addons whose code is the one measured.
 
 **The coverage of one addon, in the terminal.** While you write its tests:
 ```
@@ -415,10 +433,12 @@ check what it does. `jsa mutation <addon>...` (the profile chosen like `jsa stru
 mutant: `>` becomes `<=`, `and` becomes `or`, a `not` is removed, a condition is negated (`if lines`), `+` becomes `-`,
 a number changes, a call or an assignment to a field is removed, records returned are returned empty, ...) and runs
 the tests that reach it. A change that no test notices is listed in the
-report: "If `move._post()` is removed, no test fails". Meant for your critical addons (`[mutation] addons` of
-`config.toml` when none is given); Linux only (WSL). Many at once: `jsa mutation --addons measured` (those it already
-measured) or `--addons all`, or with the report: `jsa structure -c --mutation measured` (mutation testing first, then
-one report).
+report: "If `move._post()` is removed, no test fails". Linux only (WSL).
+- Which addons: those named; without a name, those of `[mutation] addons` in `config.toml` (your critical ones), or
+  every addon when there is no such list. Only those never measured or out of date run (see "What is measured again"
+  above; `--force` runs the others too). The first run on every addon can take hours: each result is saved as soon as
+  it is there, so stop it with Ctrl-C and run it again later, it goes on where it was. `jsa structure --mutation`
+  runs the same (add `-c` for the coverage too), then makes one report.
 - In the terminal: `jsa mutation <addon> -v` lists the changes no test notices, then the summary, to work on an addon
   without opening the report:
   ```
@@ -429,8 +449,8 @@ one report).
 
   🔎 acme_sale: 41 change(s) noticed by the tests, 2 not noticed, 3 not reached by any test: score 95% (2m10s)
   ```
-  `new`: not in the previous result of the addon. Those reviewed in `reviewed.toml` are only counted. An addon that did
-  not change is not measured again: its last list is shown, in seconds. The code no test reaches is not listed: `jsa
+  `new`: not in the previous result of the addon. Those reviewed in `reviewed.toml` are only counted. An addon that is
+  up to date is not measured again: its last list is shown, in seconds. The code no test reaches is not listed: `jsa
   coverage <addon>` shows it. With several addons, their summaries are together at the end.
 - Out of date: a result is shown only on the code it was measured on (the addon and the custom addons it depends on,
   like the coverage). When that code changed (another branch, a commit), the report shows no score for it and says
@@ -438,12 +458,12 @@ one report).
   was measured on).
 - How long: Odoo is loaded once, then each mutant runs in a copy of it (fork), with only the tests that reach it, on
   several workers (`-w`, each an Odoo with its own database). Measured: 2 minutes for an addon of 800 lines, 3 when
-  its test classes build a lot of data (accounting). The addons that did not change (nor those they depend on, Odoo,
-  the rules) keep their results: running it again costs nothing (`--all` measures them again).
+  its test classes build a lot of data (accounting). The addons up to date keep their
+  results: running it again costs nothing.
 - Tours and tests of web pages (`HttpCase`) are run too, on Odoo's web server. Being long, they run last, only for the
   changes the other tests do not notice; an addon that has some takes 1 to 2 minutes more, plus a few seconds for each
   of these changes. Without Chrome the tours are skipped (see the coverage above): what only they check shows as not
-  noticed, jsa says which ones. After installing it: `jsa mutation <addon> --all`.
+  noticed, jsa says which ones. After installing it: `jsa mutation <addon> --force`.
 - What is never changed: text (error messages, strings), `raise`, logging, `_()`, `ensure_one()`, `super()` calls,
   field definitions; the kinds of changes that cannot matter (the id of `(0, 0, vals)`, the default of
   `.get(k, 0.0)`, `return True` of a button, the number of a comparison) or that nobody tests (the action a method
