@@ -231,6 +231,8 @@ def test_only_what_ran_during_the_tests_is_read(tmp_path, monkeypatch):
 
 class FakeRunner:
     """Records what would be installed where, without Odoo. `failing`: {module: [tests that fail]}."""
+    custom = ()
+
     def __init__(self, broken=(), failing=None):
         self.broken, self.dbs, self.installs, self.copies = set(broken), {}, [], []
         self.failing, self.tested = failing or {}, []

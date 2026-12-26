@@ -20,7 +20,7 @@ from typing import Optional
 import typer
 
 from ..core import config
-from . import database, report_html, security
+from . import ai, database, report_html, security
 from .coverage import NOT_INSTALLABLE, Result
 
 REPORT_FILE = "report.html"
@@ -352,7 +352,8 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
                   extra: Optional[dict] = None, run: Optional[dict] = None, standard: Optional[dict] = None,
                   measures: Optional[dict] = None, trends: Optional[dict] = None, reviewed: Optional[dict] = None,
                   reviewed_changes: Optional[dict] = None, security_off: Optional[list] = None,
-                  branch: Optional[dict] = None, overview: bool = True, kept: Optional[dict] = None) -> Optional[dict]:
+                  branch: Optional[dict] = None, overview: bool = True, kept: Optional[dict] = None,
+                  roots: list[Path] = ()) -> Optional[dict]:
     """`run` describes a coverage run ({'profile', 'odoo', 'code_date'}) when addons were measured now: its record
     (what jsa backfill keeps of a commit: the totals, measures...) is returned, None when nothing was measured.
     `branch`: the git branch of the code (codebase.branch_of): the trend shows the recorded commits of that branch.
@@ -367,7 +368,8 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
     changes of 'jsa mutation' that no test notices ([[mutation]]), whose results are read in out_dir/mutation/.
     `security_off`: the security rules switched off in config.toml ([security] skip).
     `kept`: the last measures not shown ({addon: measure}): their code changed since, or the addon is not here (another
-    branch). Kept in the state, shown again when the code is back (like the results of jsa mutation)."""
+    branch). Kept in the state, shown again when the code is back (like the results of jsa mutation).
+    `roots`: the addons folders, said in the guide of the text for an AI agent (ai.py)."""
     reviewed, security_off = reviewed or {}, security_off or []
     out_dir.mkdir(parents=True, exist_ok=True)
     old, old_date = load_state(out_dir)
@@ -405,20 +407,21 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
         typer.echo("⚠️ graphviz 'dot' not found: report generated without the dependency graph (sudo apt install graphviz)")
 
     mutation, outdated = current_mutation(load_mutation(out_dir), new)
-    html = report_html.render(new, summary, summarize(old) if old else None, compute_diff(old, new) if old else None,
-                              old_date, shown, events, graphs,
-                              {'generated_at': now, **(run or {}), 'measured': bool(run), 'standard_tests': standard_tests,
-                               'branch': {k: v for k, v in (branch or {}).items() if k != 'commits'} or None,
-                               'hidden_runs': len(runs) - len(shown),
-                               'measures': list(measures or {}), 'trends': trends or {}, 'reviewed': reviewed,
-                               'security_before': before, 'mutation': mutation, 'mutation_outdated': outdated,
-                               'reviewed_changes': reviewed_changes or {}, 'security_off': security_off,
-                               'coverage_outdated': sorted((kept or {}).keys() & new.keys()), 'database': scan})
+    compared = (summarize(old) if old else None, compute_diff(old, new) if old else None, old_date)
+    meta = {'generated_at': now, **(run or {}), 'measured': bool(run), 'standard_tests': standard_tests,
+            'branch': {k: v for k, v in (branch or {}).items() if k != 'commits'} or None,
+            'hidden_runs': len(runs) - len(shown),
+            'measures': list(measures or {}), 'trends': trends or {}, 'reviewed': reviewed,
+            'security_before': before, 'mutation': mutation, 'mutation_outdated': outdated,
+            'reviewed_changes': reviewed_changes or {}, 'security_off': security_off,
+            'coverage_outdated': sorted((kept or {}).keys() & new.keys()), 'database': scan}
+    html = report_html.render(new, summary, *compared, shown, events, graphs, meta)
     (out_dir / REPORT_FILE).write_text(html, encoding='utf-8')
     (out_dir / STATE_FILE).write_text(json.dumps({'schema': SCHEMA, 'generated_at': now, 'addons': new,
                                                   'standard_tests': standard_tests, 'baseline': old,
                                                   'baseline_date': old_date, 'kept': kept or {}}, indent=1),
                                       encoding='utf-8')
+    ai.write(out_dir, new, summary, report_html.needs_attention(new, summary, *compared, meta), meta, roots)
     if outdated:
         typer.echo(f"🧬 Mutation testing out of date, not shown (their code changed): {', '.join(sorted(outdated))}; "
                    "shown again once measured again (jsa mutation) or when the code is back")
@@ -436,4 +439,5 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
         typer.echo(f"🔒 Security review: {len(to_review) or 'nothing'} to review" + (f" ({change})" if change else "")
                    + (f", {len(found) - len(to_review)} reviewed" if len(found) > len(to_review) else ""))
     typer.echo(f"✅ Report: {out_dir / REPORT_FILE}")
+    typer.echo(f"🤖 As text, for an AI agent: {out_dir / ai.FOLDER / 'README.md'}")
     return record

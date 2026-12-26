@@ -457,7 +457,7 @@ def test_state_history_and_report_files(tmp_path):
         record = report.write_reports({"a": 15, "new": 3}, {"a": ["base"], "new": []}, results, tmp_path,
                                       run={"profile": "17"}, measures={"TODO comments": 4})
     assert record["measures"] == {"TODO comments": 4} and record["coverage"] == 60.0 and record["profile"] == "17"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["report.html", "state.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ai", "report.html", "state.json"]
     assert report.write_reports({"a": 15}, {"a": []}, {"a": None}, tmp_path / "other") is None  # nothing measured
     state, _ = report.load_state(tmp_path)
     assert state["a"]["failed"] == ["T.new"] and state["new"]["coverage"] is None

@@ -1139,6 +1139,34 @@ def _trend(runs: list[dict], events: list[dict] = (), measures: list[str] = (), 
             '<code>backfill.toml</code>.</p>')
 
 
+def needs_attention(state: dict, summary: dict, old_summary: Optional[dict], diff: Optional[dict], old_date: Optional[str],
+                    meta: dict) -> str:
+    """The section Needs attention of the report `render` makes with the same arguments (also in the text made for an AI
+    agent, ai.py)."""
+    # what is new since the report compared with: security findings (by rule) and their number gone; the changes no
+    # test notices, new since the previous 'jsa mutation' of their addon
+    reviewed, before, off = meta.get('reviewed') or {}, meta.get('security_before'), meta.get('security_off') or []
+    titles = {r.key: r.title for r in security.RULES}
+    current = {f['id'] for e in state.values() for f in e.get('security') or []}
+    fresh_findings = Counter(titles.get(f['rule'], f['rule']) for e in state.values() for f in e.get('security') or []
+                             if before is not None and f['id'] not in before and f['id'] not in reviewed)
+    gone_findings = sum(1 for i, rule in (before or {}).items() if i not in current and i not in reviewed and rule not in off)
+    results, outdated = meta.get('mutation') or {}, meta.get('mutation_outdated') or {}
+    reviewed_changes = meta.get('reviewed_changes') or {}
+    survivors = {addon: n for addon, result in results.items()
+                 if (n := sum(1 for m in result.get('mutants', []) if m.get('status') == 'survived' and m.get('new')
+                              and m['id'] not in reviewed_changes))}
+    # the [[mutation]] lines of reviewed.toml whose change no test misses anymore (the user's request 2026-12-06, like
+    # the security review): its code changed or was removed (a new id), a test notices it now, its addon not measured
+    missed = {m['id'] for result in [*results.values(), *outdated.values()] for m in result.get('mutants', [])
+              if m.get('status') == 'survived'}
+    stale_changes = sorted(reviewed_changes.keys() - missed) if results or outdated else []
+    if old_summary and meta.get('coverage_outdated'):  # the total is that of the other addons: not a coverage going down
+        old_summary = {**old_summary, 'coverage': None, 'coverage_whole': None}
+    return _attention(state, summary, old_summary, diff, old_date, meta.get('standard_tests'),
+                      (dict(fresh_findings), gone_findings), survivors, meta.get('database'), stale_changes)
+
+
 def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Optional[dict], old_date: Optional[str],
            runs: list[dict], events: list[dict], graphs: dict, meta: dict) -> str:
     """`runs`: the commits recorded by jsa backfill in the branch of the code, `events` those of backfill.toml."""
@@ -1169,31 +1197,15 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
         how = "coverage not measured in this run: the last measure is shown for the addons whose code did not change"
     else:
         how = "coverage not measured (run with <code>-c -p &lt;profile&gt;</code>)"
-    # what is new since the report compared with: security findings (by rule) and their number gone; the changes no
-    # test notices, new since the previous 'jsa mutation' of their addon
     reviewed, before, off = meta.get('reviewed') or {}, meta.get('security_before'), meta.get('security_off') or []
-    titles = {r.key: r.title for r in security.RULES}
-    current = {f['id'] for e in state.values() for f in e.get('security') or []}
-    fresh_findings = Counter(titles.get(f['rule'], f['rule']) for e in state.values() for f in e.get('security') or []
-                             if before is not None and f['id'] not in before and f['id'] not in reviewed)
-    gone_findings = sum(1 for i, rule in (before or {}).items() if i not in current and i not in reviewed and rule not in off)
     results, outdated = meta.get('mutation') or {}, meta.get('mutation_outdated') or {}
     reviewed_changes = meta.get('reviewed_changes') or {}
-    survivors = {addon: n for addon, result in results.items()
-                 if (n := sum(1 for m in result.get('mutants', []) if m.get('status') == 'survived' and m.get('new')
-                              and m['id'] not in reviewed_changes))}
-    # the [[mutation]] lines of reviewed.toml whose change no test misses anymore (the user's request 2026-12-06, like
-    # the security review): its code changed or was removed (a new id), a test notices it now, its addon not measured
-    missed = {m['id'] for result in [*results.values(), *outdated.values()] for m in result.get('mutants', [])
-              if m.get('status') == 'survived'}
-    stale_changes = sorted(reviewed_changes.keys() - missed) if results or outdated else []
     return "".join([
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
         f'<title>Codebase report</title><style>{CSS}{DB_CSS if meta.get("database") else ""}</style><style id="graph-css">{GRAPH_CSS}</style></head><body><main>',
         f'<h1>Codebase report</h1><p class="meta">Generated {E(when)} · {how}</p>{where}',
         _tiles(summary, old_summary, earlier, data['enterprise']),
-        _attention(state, summary, old_summary, diff, old_date, meta.get('standard_tests'),
-                   (dict(fresh_findings), gone_findings), survivors, meta.get('database'), stale_changes),
+        needs_attention(state, summary, old_summary, diff, old_date, meta),
         _security(state, reviewed, before, off), _standard(meta.get('standard_tests')),
         _database(meta.get('database'), graphs.get('groups')),
         _table(state, enterprise, reviewed, results, diff, before, reviewed_changes, outdated,
@@ -1201,7 +1213,7 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
         _graph(graphs, bool(results)),
         _trend(runs, events, meta.get('measures') or [], meta.get('trends'), reviewed, off, meta.get('hidden_runs') or 0),
         '<footer>Files next to this report: <code>state.json</code> (last results, reused for unchanged addons), '
-        '<code>runs/</code> (one file per commit recorded by <code>jsa backfill</code>: the trend), '
+        '<code>ai/</code> (this report as text, for an AI agent), <code>runs/</code> (one file per commit recorded by <code>jsa backfill</code>: the trend), '
         '<code>coverage_odoo.log</code> (full Odoo log of the last measure).</footer>',
         _how_dialog() if results or outdated else '',
         '</main><script type="application/json" id="data">', json.dumps(data).replace("</", "<\\/"), '</script>',

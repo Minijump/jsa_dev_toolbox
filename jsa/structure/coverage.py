@@ -58,6 +58,8 @@ class Result:
     statements: int = 0  # lines + branches measured
     covered: int = 0
     files: dict[str, str] = field(default_factory=dict)  # {file with uncovered lines: "12-15, 40"}
+    reasons: dict[str, str] = field(default_factory=dict)  # {failed test: why} (odoo.reason)
+    error: str = ""  # what Odoo said when the addon could not be installed (odoo.reason)
 
     @property
     def failures(self) -> int:
@@ -211,9 +213,14 @@ def results_of(runner: OdooRunner, db: str, info: LogInfo, addons: dict[str, Pat
     coverage = module_coverage(runner.coverage_json() if measure else {}, addons)
     installed = runner.installed(db, addons)
     return {name: Result(**coverage[name], tests=info.tests[name], failed=info.failed_tests.get(name, []),
-                         skipped=info.skipped_tests.get(name, {}))
+                         reasons=info.reasons(name, runner.custom or addons), skipped=info.skipped_tests.get(name, {}))
             if name in installed else Result(NOT_INSTALLABLE, note="not installed (dependency missing from the addons path?)")
             for name in addons}
+
+
+def not_installed(info: LogInfo, custom) -> Result:
+    """The result of an addon that Odoo failed to install."""
+    return Result(NOT_INSTALLABLE, note=odoo.why_it_failed(info), error=odoo.reason(info.logged.get((), []), custom))
 
 
 def run_whole(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRunner, measure: bool = True,
@@ -273,7 +280,7 @@ def run_whole(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRunne
 
 
 def run_isolated(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRunner) -> dict[str, Result]:
-    results, snapshots, failed = {}, {}, {}  # snapshots: {installed modules: db}, failed: {modules: reason}
+    results, snapshots, failed = {}, {}, {}  # snapshots: {installed modules: db}, failed: {modules: (note, error)}
     start = {m: graph.dependencies(m) for m in addons}
     order = sorted(addons, key=lambda m: (len(start[m]), m))  # small dependency sets first: they seed the bigger ones
     for i, module in enumerate(order):
@@ -284,12 +291,13 @@ def run_isolated(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRu
             db = runner.new_db(f"snap{i}", template=snapshots.get(base))
             info = runner.run(db, sorted(deps - (base or frozenset())), f"{label}: dependencies", holding=deps)
             if info.failed:
-                failed[deps] = f"dependency {info.culprit or '?'} failed to install"
+                failed[deps] = (f"dependency {info.culprit or '?'} failed to install",
+                                odoo.reason(info.logged.get((), []), runner.custom or addons))
                 runner.drop(db)
             else:
                 snapshots[deps] = db
         if deps in failed:
-            results[module] = Result(NOT_INSTALLABLE, note=failed[deps])
+            results[module] = Result(NOT_INSTALLABLE, note=failed[deps][0], error=failed[deps][1])
         else:
             skipped = []  # tests that made Odoo stop answering: run again without them, counted as failed
             while True:
@@ -304,7 +312,7 @@ def run_isolated(addons: dict[str, Path], graph: DependencyGraph, runner: OdooRu
                 runner.drop(db)
             if not info.failed:
                 odoo.record_skipped(info, skipped)
-            results[module] = (Result(NOT_INSTALLABLE, note=odoo.why_it_failed(info)) if info.failed
+            results[module] = (not_installed(info, runner.custom or addons) if info.failed
                                else results_of(runner, db, info, {module: addons[module]})[module])
             runner.drop(db)
         typer.echo(f"   {label}: {describe(results[module])}")

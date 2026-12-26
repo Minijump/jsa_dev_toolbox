@@ -491,7 +491,7 @@ def analyse(conf: dict, roots: list[Path], out_dir: Path, profile: Optional[str]
             for name, entry in last.items() if results.get(name) is None}
     return report.write_reports(loc, dependencies, results, out_dir, state_extra, run, standard,
                                 count_measures(addons, measures), trends, reviewed, reviewed_changes, off, branch_of(roots),
-                                overview, kept)
+                                overview, kept, roots)
 
 
 def open_report():

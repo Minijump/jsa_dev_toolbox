@@ -8,6 +8,7 @@ commands and the development of jsa itself.
 - [Several projects](#several-projects)
 - [Databases](#databases)
 - [Codebase report and test coverage](#codebase-report-and-test-coverage)
+- [Working with an AI agent](#working-with-an-ai-agent)
 - [Finding the commit that broke a test](#finding-the-commit-that-broke-a-test)
 - [Your own commands (plugins)](#your-own-commands-plugins)
 - [Odoo versions](#odoo-versions)
@@ -385,10 +386,20 @@ went to line 63; `60->exit`: never left the function there). The percentages are
 code inside functions, run by the tests; the standard `coverage report` also counts the imports and the fields, so it
 says more. A file with nothing but fields is not listed. A database of another Odoo version than the profile's is
 refused, nothing done to it. Without `-d`, the addon is measured in a temporary database holding only its
-dependencies, like `jsa structure -c` does per module (minutes). A test failing is named, with Odoo's log, and the
-command ends with exit code 1. The report is not changed.
+dependencies, like `jsa structure -c` does per module (minutes). The report is not changed.
 
-**Files** next to the report: `state.json` (the last results, also the cache), `runs/` (one small file per commit
+When a test fails, the command says why and ends with exit code 1: the error, then the lines of your addons it went
+through (not those of Odoo). The whole traceback is in Odoo's log, whose path is given.
+```
+❌ 1 of 14 tests failed (25s): TestSaleOrder.test_margin
+
+   TestSaleOrder.test_margin
+      AssertionError: 12.0 != 10.0
+        acme_sale/tests/test_sale_order.py:41 in test_margin: self.assertEqual(order.margin, 10)
+```
+
+**Files** next to the report: `ai/` (the report as text, see [Working with an AI agent](#working-with-an-ai-agent)),
+`state.json` (the last results, also the cache), `runs/` (one small file per commit
 recorded with `jsa backfill`: the trend), `coverage_odoo.log` (the full Odoo log of the last measure). Every recorded
 commit is on the same charts, every Odoo version on the same curve, so the coverage on Odoo 17 and on 19 compare; a
 dashed line marks where the version changes. The `history.jsonl` of jsa 0.39 and older is no longer read.
@@ -494,6 +505,29 @@ report: "If `move._post()` is removed, no test fails". Linux only (WSL).
 
 - Files: `codebase_analysis/mutation/<addon>.json` (the results), `<addon>_odoo.log` (installing), `<addon>_tests.log`
   (the tests of the workers).
+
+## Working with an AI agent
+
+Each time the report is made, `codebase_analysis/ai/` gets the same content as text, for an AI agent that develops in
+your addons (Claude Code, Codex...):
+- `README.md`: how to use jsa (which command when, how long it takes, how to read the results, what jsa does not tell), how
+  to work in a copy of your database, and what the agent must never do without asking you: write in `reviewed.toml`,
+  replace, delete or change a database it did not create, change your configuration;
+- `summary.md`: Needs attention, then one line per addon;
+- `addons/<addon>.md`: everything about an addon: why its tests fail, the lines they do not cover, the changes no test
+  notices, the security findings to review and what their rule looks for, the dependencies.
+
+Tell the agent it exists, in the instructions of the repository of your addons (`CLAUDE.md`, `AGENTS.md`...):
+```
+The tests, their coverage and the security review of these addons are run with jsa.
+Read <toolbox>/codebase_analysis/ai/README.md before changing an addon.
+```
+In a project made with `jsa init`, the folder is `.jsa/codebase_analysis/ai/`. The files say the date and the commit they
+describe; `jsa structure` (without `-c`: seconds) writes them again. Do not edit them: they are replaced. Those of
+addons that are gone are deleted.
+
+These rules are instructions, not locks: an agent that runs commands on your computer can still run any of them. Keep
+its permissions to what it needs.
 
 ## Finding the commit that broke a test
 

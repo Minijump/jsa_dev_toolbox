@@ -3,6 +3,7 @@
 Like 'coverage run odoo-bin -u <module> --test-enable' then 'coverage report --show-missing', counted like the report of
 'jsa structure -c': only the code inside functions, run by the tests of the addon (see coverage.module_coverage)."""
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 from typing import Optional
@@ -57,7 +58,7 @@ def run_in(db: str, name: str, path: Path, profile_name: str, runner: coverage.O
     runner.demo_args = []  # the database stays with or without demo data
     info = runner.run(db, [name], name, test=[name], sources=[path], update=installed)
     if info.failed:
-        return coverage.Result(coverage.NOT_INSTALLABLE, note=odoo.why_it_failed(info))
+        return coverage.not_installed(info, runner.custom)
     return coverage.results_of(runner, db, info, {name: path})[name]
 
 
@@ -104,7 +105,10 @@ def coverage_command(
         finally:
             runner.drop_all()  # the temporary ones only
     if result.coverage == coverage.NOT_INSTALLABLE:
-        typer.echo(f"❌ {module}: {result.note}. Odoo log: {log_file}")
+        typer.echo(f"❌ {module}: {result.note}")
+        if result.error:
+            typer.echo(textwrap.indent(result.error, "   "))
+        typer.echo(f"   Odoo log: {log_file}")
         raise typer.Exit(code=1)
     lines = table(runner.measured, addons[module])
     if lines:
@@ -121,6 +125,10 @@ def coverage_command(
         typer.echo(line)
     if result.failed:
         typer.echo(f"❌ {result.failures} of {ui.plural(result.tests, 'test')} failed ({took}): {', '.join(result.failed)}")
+        for test, why in result.reasons.items():
+            typer.echo(f"\n   {test}\n{textwrap.indent(why, '      ')}")
+        if result.reasons:
+            typer.echo("")
         typer.echo(f"   Odoo log: {log_file}")
         raise typer.Exit(code=1)
     typer.echo(f"✅ {ui.plural(result.tests, 'test')} passed ({took})" if result.tests else f"⚠️ No test ran ({took})")

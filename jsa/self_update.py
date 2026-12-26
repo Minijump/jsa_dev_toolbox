@@ -20,7 +20,7 @@ def _git(*args: str, timeout: int = 30) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=timeout, env=env)
 
 
-DATA = (".toml", ".css", ".js")  # the package data of pyproject.toml: the restore steps, the styles and scripts of the report
+DATA = (".toml", ".css", ".js", ".md")  # the package data of pyproject.toml
 
 
 def _digest(folder: Path) -> dict[str, str]:

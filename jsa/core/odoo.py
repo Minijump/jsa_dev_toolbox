@@ -20,12 +20,18 @@ from .ui import Board, StatusLine, duration, plural
 
 LOADING_RE = re.compile(r"odoo\.modules\.loading: Loading module (\w+) \((\d+)/(\d+)\)")
 TEST_START_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: Starting (\S+)")
-TEST_FAIL_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: (?:FAIL|ERROR): (\S+)")
+TEST_FAIL_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: (?:FAIL|ERROR): (?:Subtest )?(\S+)")
 # a test class whose setUpClass (or tearDownClass) failed: none of its tests ran. Logged by Odoo's test suite
 CLASS_FAIL_RE = re.compile(r"odoo\.tests\.suite: (?:FAIL|ERROR): (setUpClass|tearDownClass) \(odoo\.addons\.(\w+)\.\S*?(\w+)\)")
 # a test skipped (after its "Starting" line), a class skipped by its setUpClass (none of its tests starts)
 TEST_SKIP_RE = re.compile(r"odoo\.addons\.(\w+)\.tests\S*: skipped (\w+\.\w+) : (.*)")
 CLASS_SKIP_RE = re.compile(r"odoo\.tests\.suite: skipped setUpClass \(odoo\.addons\.(\w+)\.\S*?(\w+)\) : (.*)")
+# the first line of a log record; the lines after it without a date (a traceback) belong to it
+RECORD_RE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \d+ ")
+FRAME_RE = re.compile(r'  File "(.+)", line (\d+)(?:, in (.+))?$')
+CAUSE = "The above exception was the direct cause of the following exception:"  # raise ... from ...
+REASON_LENGTH = 1500  # characters kept of an error (a big diff is in the log)
+REASON_PLACES = 8  # places in the custom addons kept, the last ones
 BROWSER_RE = re.compile(r"websocket-client|chrome", re.IGNORECASE)  # why Odoo skips a tour: it cannot run a browser
 BROWSERS = ('google-chrome', 'chromium', 'chromium-browser', 'google-chrome-stable')  # those Odoo looks for, in order
 # written by odoo_time_limit.py when a test class starts or ends: what runs when no "Starting" line says it
@@ -66,8 +72,15 @@ class LogInfo:
     running: Optional[tuple] = None  # (module, "TestClass.test_method") or (module, "TestClass", "setUpClass")
     class_tests: dict = field(default_factory=dict)  # {(module, class): its test names}, from odoo_time_limit.py
     in_tests: bool = False  # between a test starting and the end of the tests (see install)
+    # what Odoo logged with a failure, for `reason`: {(module, test): lines}, and {(): lines} for a failed install
+    logged: dict[tuple, list[str]] = field(default_factory=dict)
+    reading: Optional[list[str]] = None  # the lines being read (until the next log record)
 
     def feed(self, line: str):
+        if RECORD_RE.match(line):
+            self.reading = None
+        elif self.reading is not None:
+            self.reading.append(line.rstrip("\n"))
         m = LOADING_RE.search(line)
         if m:
             self.loaded.append(m.group(1))
@@ -104,10 +117,20 @@ class LogInfo:
             self.fail(m.group(2), f"{m.group(3)}.{m.group(1)}")
         if any(text in line for text in REGISTRY_FAILED):
             self.registry_failed = True
+            if not self.logged.get(()):  # logged twice (the registry, then the server): the same error
+                self.reading = self.logged[()] = []
 
     def fail(self, module: str, test: str):
+        """The test failed: what follows in the log says why (kept once per test: several subtests may fail)."""
         if test not in self.failed_tests.setdefault(module, []):
             self.failed_tests[module].append(test)
+        if (module, test) not in self.logged:
+            self.reading = self.logged[(module, test)] = []
+
+    def reasons(self, module: str, custom) -> dict[str, str]:
+        """{failed test of the module: why}, for those Odoo said why."""
+        found = {test: reason(self.logged.get((module, test), []), custom) for test in self.failed_tests.get(module, [])}
+        return {test: why for test, why in found.items() if why}
 
     @property
     def failed(self) -> bool:
@@ -146,6 +169,44 @@ def why_it_failed(info: LogInfo) -> str:
     return failure_words(info)[0]
 
 
+def reason(lines: list[str], custom) -> str:
+    """Why a test (or an install) failed, from the traceback Odoo logged: the error, then the places it went through in
+    the custom addons (names), Odoo's own ones left out. Short: read in the terminal and in the files made for an AI
+    agent (the user's request 2026-12-26: the reason was somewhere in a log of 470 lines)."""
+    def error(part: list[str]) -> str:  # the message: after the last frame and its code
+        after = next((i + 1 for i in range(len(part) - 1, -1, -1) if FRAME_RE.match(part[i])), 0)
+        while after and after < len(part) and part[after].startswith("  "):
+            after += 1
+        text = "\n".join(part[after:]).strip()
+        return text if len(text) <= REASON_LENGTH else text[:REASON_LENGTH] + "… (the rest in the log)"
+
+    parts, causes = [[]], []  # an exception raised from another one: two tracebacks, the cause first
+    for line in lines:
+        if line.strip() == CAUSE:
+            causes.append(len(parts))
+            parts.append([])
+        elif line.startswith("During handling of the above exception"):
+            parts.append([])
+        else:
+            parts[-1].append(line)
+    text = error(parts[-1])
+    if len(parts) - 1 in causes and (cause := error(parts[-2])):
+        text += f"\ncaused by: {cause}"
+    places, last = [], ""
+    for i, line in enumerate(lines):
+        if m := FRAME_RE.match(line):
+            path, number, function = m.groups()
+            code = lines[i + 1].strip() if i + 1 < len(lines) and lines[i + 1].startswith("    ") else ""
+            folders = path.replace("\\", "/").split("/")
+            start = next((n for n, folder in enumerate(folders[:-1]) if folder in custom), None)
+            last = (f"{path if start is None else '/'.join(folders[start:])}:{number}"
+                    + (f" in {function}" if function else "") + (f": {code}" if code else ""))
+            if start is not None:
+                places.append(last)
+    places = list(dict.fromkeys(places))[-REASON_PLACES:] or ([last] if last else [])
+    return "\n".join([text, *(f"  {place}" for place in places)]).strip()
+
+
 def skipped_lines(skipped: dict[str, str]) -> Iterator[str]:
     """What to say of skipped tests ({test: why}), a line per reason; the tours need Chrome: 'jsa doctor' says it."""
     for why in sorted(set(skipped.values())):
@@ -170,6 +231,8 @@ def record_skipped(info: LogInfo, skipped: list[Stuck]):
             if name not in info.failed_tests.get(stuck.module, []):
                 info.tests[stuck.module] += 1
                 info.fail(stuck.module, name)
+                info.logged[(stuck.module, name)] = [f"Odoo stopped answering during {stuck.what}: stopped by jsa, not run "
+                                                     "again (test_timeout)"]
 
 
 def free_port() -> int:
