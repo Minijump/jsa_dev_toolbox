@@ -1,4 +1,6 @@
 import importlib.metadata
+import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -85,6 +87,36 @@ def test_jsa_init_and_the_project_option(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         cli.project_of(["-P", str(tmp_path), "structure"])
     assert "No .jsa folder in" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="no such signal on Windows")
+def test_closing_the_terminal_lets_jsa_clean_up(tmp_path):
+    def run(before: str) -> str:
+        """A command stopped by the closing of its terminal, twice (the shell, then the system), and what it cleaned."""
+        done = tmp_path / "done"
+        done.write_text("")
+        code = f"""
+import os, pathlib, signal, subprocess, time
+from jsa import cli
+{before}
+cli.stop_cleanly_when_the_terminal_closes()
+done = pathlib.Path({str(done)!r})
+close = lambda: os.kill(os.getpid(), signal.SIGHUP)
+try:
+    close()
+    time.sleep(0.2)
+    done.write_text("not stopped")
+except KeyboardInterrupt:
+    close()  # while it cleans
+    print("said to nobody", flush=True)
+    child = subprocess.run(["sh", "-c", "kill -HUP $$; echo survived"], stdout=subprocess.PIPE, text=True)  # dropdb
+    done.write_text("cleaned, a child " + child.stdout.strip())
+"""
+        ran = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=30)
+        assert ran.returncode == 0 and "said to nobody" not in ran.stdout, ran.stderr
+        return done.read_text()
+    assert run("") == "cleaned, a child survived"
+    assert run("signal.signal(signal.SIGHUP, signal.SIG_IGN)") == "not stopped"  # started with nohup: goes on
 
 
 def test_load_profile(tmp_path, capsys):

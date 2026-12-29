@@ -3,6 +3,8 @@
 Features and plugins use the same mechanism: a `register(app)` function adding commands to the app (see
 core/plugins.py for where the plugins are found).
 """
+import os
+import signal
 import sys
 from pathlib import Path
 from typing import Optional
@@ -58,6 +60,21 @@ def build_app() -> typer.Typer:
     return app
 
 
+def stop_cleanly_when_the_terminal_closes():
+    """Closing the terminal stops jsa like Ctrl-C: it deletes its temporary databases and folders first (the default
+    ends it at once). Not for a jsa started with nohup, which goes on. (No such signal on Windows.)"""
+    def closed(*_):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)  # the shell and the system each send one; ignored by dropdb too
+        nowhere = os.open(os.devnull, os.O_WRONLY)  # writing to the closed terminal fails: it would stop the cleaning
+        os.dup2(nowhere, 1)
+        os.dup2(nowhere, 2)
+        raise KeyboardInterrupt
+
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:
+        signal.signal(signal.SIGHUP, closed)
+
+
 def main():
+    stop_cleanly_when_the_terminal_closes()
     config.use_project(project_of(sys.argv[1:]))
     build_app()()
