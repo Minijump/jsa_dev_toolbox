@@ -1,7 +1,13 @@
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
 import pytest
 import typer
 
 from jsa import doctor
+from jsa.core import config
 from jsa.db import databases, modules
 
 
@@ -71,15 +77,53 @@ def test_doctor_lists_the_temporary_databases_left(monkeypatch):
     mine = ["cov19_0a1b2c_deps", "cov19_mut_0a1b2c_w1", "cov19_ref_0a1b2c", "cov_ffffff_std"]
     names = mine + ["prod", "prod__snapshot", "cov19", "cov19_backup", "cov19_facade", "covid_0a1b2c_x", "x_cov19_0a1b2c_deps",
                     "cov17_0a1b2c_deps"]  # the prefix of no profile
-    monkeypatch.setattr(doctor, "_sql", lambda query: (True, "57 MB" if "pg_size_pretty" in query else "\n".join(names)))
+    monkeypatch.setattr(doctor, "_sql", lambda query: (True, str(57 * 1024 ** 2) if "pg_database_size" in query else "\n".join(names)))
     conf = {"profiles": {"19": {"db_prefix": "cov19"}, "other": {}}}
     (level, _, message), = doctor.check_leftovers(conf)
-    assert level == doctor.WARN and message.startswith("4 temporary databases of jsa, 57 MB, left by a run that was stopped")
+    assert level == doctor.WARN and message.startswith("4 temporary databases of jsa, 57.0 MB, left by a run that was stopped")
     assert message.endswith(f"for db in {' '.join(sorted(mine))}; do dropdb $db; done")
     names[:] = ["prod", "cov19_facade"]
     assert list(doctor.check_leftovers(conf)) == []
     monkeypatch.setattr(doctor, "_sql", lambda query: (False, "no answer"))
     assert list(doctor.check_leftovers({})) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="jsa runs on Linux")
+def test_doctor_says_what_is_on_the_disk(tmp_path, monkeypatch):
+    toolbox, data, temporary = tmp_path / "toolbox", tmp_path / "data", tmp_path / "tmp"
+    for folder in (toolbox / "dumps", toolbox / "codebase_analysis", data / "filestore" / "prod__snapshot", temporary):
+        folder.mkdir(parents=True)
+    monkeypatch.setattr(config, "TOOLBOX_DIR", toolbox)
+    monkeypatch.setattr(config, "DUMPS_DIR", toolbox / "dumps")
+    monkeypatch.setattr(config, "ANALYSIS_DIR", toolbox / "codebase_analysis")
+    monkeypatch.setattr(doctor.tempfile, "gettempdir", lambda: str(temporary))
+    megabyte = b"x" * 1024 ** 2
+    (toolbox / "dumps" / "prod.zip").write_bytes(megabyte)
+    (toolbox / "codebase_analysis" / "coverage_odoo.log").write_bytes(megabyte * 2)
+    (data / "filestore" / "prod__snapshot" / "file").write_bytes(megabyte * 3)
+    asked = []
+    monkeypatch.setattr(doctor, "_sql", lambda query: asked.append(query) or (
+        True, str(40 * 1024 ** 2) if "pg_database_size" in query else "prod\nprod__snapshot\nit's__snapshot"))
+    (level, _, message), = doctor.check_disk(data)
+    assert level == doctor.OK and "IN ('it''s__snapshot', 'prod__snapshot')" in asked[-1]
+    assert message == ("Kept on your disk by jsa: 1 dump 1.0 MB, 2 snapshots 43.0 MB (it's__snapshot, prod__snapshot), "
+                       "reports and logs 2.0 MB")
+
+    # the folders of killed runs, never one that the user made
+    left = [Path(tempfile.mkdtemp(prefix=prefix, dir=temporary)) for prefix in ("jsa_coverage_", "jsa_", "odoo_restore_")]
+    (left[0] / "data").write_bytes(megabyte * 5)
+    (temporary / "jsa_projects").mkdir(mode=0o755)
+    (temporary / "jsa_a_longer_name").mkdir(mode=0o700)
+    (temporary / "jsa_coverage_abcdefgh").write_text("a file")
+    (temporary / "jsa_12345678").symlink_to(toolbox)
+    assert doctor.temporary_folders(temporary) == sorted(left)
+    level, _, message = list(doctor.check_disk(data))[1]
+    assert level == doctor.WARN and message.startswith("3 temporary folders of jsa, 5.0 MB, left by a run that was stopped")
+    subprocess.run(["bash", "-c", message.split("delete with: ")[1]], check=True)  # the command given
+    assert sorted(p.name for p in temporary.iterdir()) == ["jsa_12345678", "jsa_a_longer_name", "jsa_coverage_abcdefgh", "jsa_projects"]
+    assert (toolbox / "dumps" / "prod.zip").exists() and len(list(doctor.check_disk(data))) == 1
+    monkeypatch.setattr(doctor, "_run", lambda *cmd: (False, "Command 'du' timed out after 30 seconds"))
+    assert "reports and logs size unknown" in list(doctor.check_disk(data))[0][2]
 
 
 def test_clone(monkeypatch, capsys):

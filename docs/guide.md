@@ -151,6 +151,11 @@ database; it shows in `jsa list`; `jsa remove <db>` deletes the database, its fi
 `jsa remove <db>__snapshot` the snapshot only. Stop Odoo on a database before copying it: PostgreSQL refuses to copy
 a database in use.
 
+**Disk space.** `jsa doctor` says what jsa keeps on your disk, with the sizes: the dumps, the snapshots (each one is a full
+copy), the reports. It also lists what should not be there, with the command deleting it: the temporary databases and
+folders of a run that was killed (Ctrl-C and closing the terminal leave nothing), the filestores whose database is gone.
+It deletes nothing itself.
+
 **`jsa pending-upgrades <db>`** compares the version of each custom addon's manifest with the version installed in
 the database (`1.2` in a manifest is `19.0.1.2` for Odoo 19). It only lists them, with the `-u` argument to paste.
 
@@ -319,7 +324,7 @@ measures, it is recorded with the commits (`jsa backfill`), which adds it to the
 `event = "Release 2.0"` on a commit, or `[[events]]` with a `date` and an `event`. It is drawn as a dashed vertical
 line on every chart, once commits were recorded before and after it.
 
-**Measuring the coverage.** `jsa structure -c` installs the addons in temporary databases (dropped afterwards, also when you stop it with Ctrl-C or close the terminal; those left by a run that was killed: `jsa doctor` lists them), runs
+**Measuring the coverage.** `jsa structure -c` installs the addons in temporary databases (dropped afterwards, also when you stop it with Ctrl-C or close the terminal), runs
 their tests under `coverage`, and puts the results in the report. The profile is the only one of `config.toml` running
 the Odoo version your addons are written for (the most common major of their manifests' `version`, `19.0.x.y.z` -> 19);
 with several (or none) for that version, give one with `-p <profile>`, which always wins. Two measures, both every

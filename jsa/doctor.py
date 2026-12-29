@@ -1,16 +1,20 @@
 """jsa doctor: check that everything jsa relies on is installed and configured."""
+import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
+import tempfile
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Optional
 
 import typer
 
 from . import self_update
 from .core import config, odoo, pg, plugins, ui
 from .core.addons import find_addons
-from .db import restore, restore_sql, restore_steps
+from .db import databases, restore, restore_sql, restore_steps
 from .structure import coverage
 
 OK, WARN, FAIL = "✅", "⚠️", "❌"
@@ -27,6 +31,32 @@ def _run(*cmd: str) -> tuple[bool, str]:
 
 def _sql(query: str) -> tuple[bool, str]:
     return _run("psql", "-X", "-q", "-tA", "-d", "postgres", "-c", query)
+
+
+def _size(paths=(), names=()) -> Optional[int]:
+    """The bytes taken on the disk by files and folders, and by databases; None when they could not be read."""
+    total = 0
+    if paths:
+        _, out = _run("du", "-sc", "--block-size=1", *map(str, paths))  # its last line is the total, even after an error
+        last = out.splitlines()[-1].split()[0] if out else ""
+        if not last.isdigit():
+            return None
+        total += int(last)
+    if names:
+        listed = ", ".join("'" + name.replace("'", "''") + "'" for name in names)
+        ok, out = _sql(f"SELECT sum(pg_database_size(datname)) FROM pg_database WHERE datname IN ({listed});")
+        if not (ok and out.isdigit()):
+            return None
+        total += int(out)
+    return total
+
+
+def _shown(size: Optional[int]) -> str:
+    return "size unknown" if size is None else restore_sql.human_size(size)
+
+
+def _first(names: list[str]) -> str:
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
 
 
 def check_postgres(data_dir: Path) -> Iterator[Check]:
@@ -54,8 +84,8 @@ def check_postgres(data_dir: Path) -> Iterator[Check]:
     if ok and filestore.is_dir():
         orphans = sorted(d.name for d in filestore.iterdir() if d.is_dir() and d.name not in out.split())
         if orphans:
-            shown = ", ".join(orphans[:5]) + (f" and {len(orphans) - 5} more" if len(orphans) > 5 else "")
-            yield WARN, "👻", f"{len(orphans)} filestore(s) without database in {filestore}: {shown} (can be deleted)"
+            size = _shown(_size([filestore / name for name in orphans]))
+            yield WARN, "👻", f"{len(orphans)} filestore(s) without database, {size}, in {filestore}: {_first(orphans)} (can be deleted)"
         else:
             yield OK, "🗂️", f"No filestore without database in {filestore}"
 
@@ -84,6 +114,44 @@ def check_tools() -> Iterator[Check]:
         yield WARN, "🏷️", "The installed jsa differs from the toolbox folder: run 'jsa update'"
 
 
+LEFT = "left by a run that was stopped, or used by one running now. When none is running, delete with"
+
+
+def temporary_folders(where: Path) -> list[Path]:
+    """Those jsa makes while it works (tempfile: a prefix, 8 characters, open to the user only), here the ones of killed
+    runs too. The command given deletes them: a folder that the user made themself must never be taken for one."""
+    def made_by_jsa(path: Path) -> bool:
+        try:
+            info = path.lstat()
+        except OSError:  # deleted since
+            return False
+        return stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.getuid()
+    name = re.compile(r"(jsa_((backfill|backfill_report|bisect|never_run|coverage|compare)_)?|odoo_restore_)[a-z0-9_]{8}")
+    return sorted(p for p in where.iterdir() if name.fullmatch(p.name) and made_by_jsa(p))
+
+
+def check_disk(data_dir: Path) -> Iterator[Check]:
+    """What jsa keeps on the disk on purpose, then the temporary folders of killed runs."""
+    kept = []
+    zips = list(config.DUMPS_DIR.glob("*.zip"))
+    if zips:
+        kept.append(f"{ui.plural(len(zips), 'dump')} {_shown(sum(z.stat().st_size for z in zips))}")
+    ok, out = _sql("SELECT datname FROM pg_database;")
+    snapshots = sorted(n for n in out.splitlines() if n.endswith(databases.SNAPSHOT_SUFFIX)) if ok else []
+    if snapshots:
+        files = [folder for name in snapshots if (folder := pg.filestore(name, data_dir)).is_dir()]
+        kept.append(f"{ui.plural(len(snapshots), 'snapshot')} {_shown(_size(files, snapshots))} ({_first(snapshots)})")
+    reports = [folder for folder in {config.ANALYSIS_DIR, config.TOOLBOX_DIR / "codebase_analysis"} if folder.is_dir()]
+    if reports:
+        kept.append(f"reports and logs {_shown(_size(reports))}")
+    if kept:
+        yield OK, "💾", f"Kept on your disk by jsa: {', '.join(kept)}"
+    left = temporary_folders(Path(tempfile.gettempdir())) if hasattr(os, "getuid") else []
+    if left:
+        yield WARN, "🧹", (f"{ui.plural(len(left), 'temporary folder')} of jsa, {_shown(_size(left))}, {LEFT}: "
+                          f"rm -rf {' '.join(shlex.quote(str(p)) for p in left)}")
+
+
 def temporary_databases(names: list[str], prefixes: set[str]) -> list[str]:
     """Those made by jsa while it measures (coverage and bisect: <db_prefix>_<6 hex>_<what>, mutation: <db_prefix>_mut_...,
     structure -d --compare: <db_prefix>_ref_<6 hex>)."""
@@ -97,10 +165,7 @@ def check_leftovers(conf: dict) -> Iterator[Check]:
     ok, out = _sql("SELECT datname FROM pg_database;")
     left = temporary_databases(out.splitlines(), prefixes) if ok else []
     if left:
-        listed = ", ".join(f"'{name}'" for name in left)  # letters, digits and _, or the user's own db_prefix
-        ok, size = _sql(f"SELECT pg_size_pretty(sum(pg_database_size(datname))) FROM pg_database WHERE datname IN ({listed});")
-        yield WARN, "🧹", (f"{ui.plural(len(left), 'temporary database')} of jsa{f', {size}' if ok else ''}, left by a run that "
-                          f"was stopped, or used by one running now. When none is running, delete with: "
+        yield WARN, "🧹", (f"{ui.plural(len(left), 'temporary database')} of jsa, {_shown(_size(names=left))}, {LEFT}: "
                           f"for db in {' '.join(left)}; do dropdb $db; done")
 
 
@@ -184,7 +249,7 @@ def doctor(data_dir: Path = typer.Option(config.DEFAULT_DATA_DIR, "--data-dir", 
     """Check that everything jsa needs is installed and configured."""
     typer.echo("🩺 Checking your setup...")
     counts = {OK: 0, WARN: 0, FAIL: 0}
-    for check in (check_postgres(data_dir), check_tools(), check_config(), check_dumps()):
+    for check in (check_postgres(data_dir), check_tools(), check_config(), check_dumps(), check_disk(data_dir)):
         for level, icon, message in check:
             counts[level] += 1
             typer.echo(f"{level} {icon} {message}")
