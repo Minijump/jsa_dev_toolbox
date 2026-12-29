@@ -9,6 +9,7 @@ import pytest
 import typer
 
 from jsa.core import config
+from jsa.core.addons import DependencyGraph
 from jsa.structure import mutants, mutation, report, report_html, security
 from jsa.structure.coverage import Result
 
@@ -351,13 +352,13 @@ def test_the_reviewed_lines_matching_no_missed_change_anymore_can_go():
 def test_mutation_needs_linux_and_addons(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mutation.sys, "platform", "win32")
     with pytest.raises(typer.Exit):
-        mutation.mutation(["a"], "19", 0, False)
+        mutation.mutation(["a"], "19", 0, False, only=None)
     assert "runs on Linux only" in capsys.readouterr().out
     monkeypatch.setattr(mutation.sys, "platform", "linux")
     monkeypatch.setattr(config, "load_config", lambda required=True: {})
     monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path])
     with pytest.raises(typer.Exit):
-        mutation.mutation(None, "19", 0, False)
+        mutation.mutation(None, "19", 0, False, only=None)
     assert "❌ No installable addon in the folders of [codebase] addons_roots" in capsys.readouterr().out
 
 
@@ -374,7 +375,7 @@ def test_mutation_without_a_profile_takes_the_one_of_the_addons_version(tmp_path
     for profile in (None, "17"):
         chosen.clear()
         with pytest.raises(typer.Exit):
-            mutation.mutation(["a"], profile, 0, False, None)
+            mutation.mutation(["a"], profile, 0, False, None, only=None)
         assert chosen[-1] == (profile or "19")  # -p always wins; without it, the profile of the addons' version
 
 
@@ -520,6 +521,100 @@ def test_verbose_lists_the_changes_no_test_notices_then_the_summary(tmp_path, mo
     assert lines[:2] == ["🧬 Mutation testing, 2 addons: 1 up to date, 1 to measure", "   never measured: other"]
     end = lines[-2:]
     assert end[0].startswith("🔎 acme: ") and end[1].startswith("🔎 other: ") and end[1].endswith("(1m05s)")
+
+
+def test_only_picks_a_file_a_class_a_function_or_an_id():
+    mutant = lambda id_, file, function: {"id": id_, "file": file, "function": function}
+    found = [mutant("a1", "models/sale.py", "Sale.total"), mutant("a2", "models/sale.py", "SaleLine.total"),
+             mutant("a3", "wizard/sale.py", "Send.run.inner"), mutant("a4", "models/resale.py", "Resale._total")]
+    ids = lambda *only: [m["id"] for m in mutation.picked(found, "acme", list(only))]
+    assert ids("Sale") == ["a1"] and ids("Sale.total") == ["a1"] and ids("total") == ["a1", "a2"]
+    assert ids("Send.run") == ["a3"] and ids("a4") == ["a4"] and ids("a4", "Send") == ["a3", "a4"]
+    assert ids("models/sale.py") == ["a1", "a2"] and ids("sale.py") == ["a1", "a2", "a3"]
+    assert ids("../addons/acme/models/sale.py") == ["a1", "a2"] and ids("../addons/other/models/sale.py") == []
+    assert ids("") == ids("sal") == ids("Sale.tot") == ids("models") == []
+
+
+def test_only_leaves_tests_aside_when_nothing_but_their_files_changed(tmp_path, monkeypatch):
+    monkeypatch.setattr(mutation.odoo, "source_version", lambda profile: profile["odoo"])
+    shop, base = tmp_path / "shop", tmp_path / "shop_base"
+    for path, text in {shop / "models" / "sale.py": "x = 1", base / "a.py": "y = 1",
+                       shop / "tests" / "__init__.py": "from . import test_a, test_b, test_c\n",
+                       shop / "tests" / "common.py": "class Common: pass",
+                       shop / "tests" / "test_a.py": "from .common import Common", shop / "tests" / "test_b.py": "b = 1",
+                       shop / "tests" / "test_c.py": "from .test_a import TestA"}.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    addons = {"shop": shop, "shop_base": base}
+    graph = DependencyGraph({"shop": ["shop_base", "sale"], "shop_base": [], "sale": []}, custom=addons)
+    measured = lambda odoo="1", skip=(): mutation.measured_on("shop", addons, graph, {"odoo": odoo}, list(skip))
+    found = [{"index": 3, "file": "models/sale.py", "function": "Sale.f"}, {"index": 4, "file": "models/sale.py", "function": "Sale.f"},
+             {"index": 7, "file": "models/sale.py", "function": "Sale.g"}]
+    test = lambda name: f"odoo.addons.shop.tests.{name}"
+    ran = {"web": [], "reached": {test("test_a.TestA.test_f"): [3, 4], test("test_a.TestA.test_g"): [7],
+                                  test("test_b.TestB.test_none"): [], test("test_b.TestB.test_both"): [4, 7]}}
+    last = {"mutants": [], "reach": json.loads(json.dumps(mutation.reach(found, ran, measured())))}
+    aside = lambda function="Sale.f", now=None: mutation.not_concerned("shop", shop, last, now or measured(), {f"models/sale.py {function}"})
+    assert aside() == ([test("test_a.TestA.test_g"), test("test_b.TestB.test_none")], "")
+    assert aside("Sale.g") == ([test("test_a.TestA.test_f"), test("test_b.TestB.test_none")], "")
+    # a test file changed, a new one: all of their tests run
+    (shop / "tests" / "test_b.py").write_text("b = 2")
+    (shop / "tests" / "test_new.py").write_text("n = 1")
+    (shop / "tests" / "__init__.py").write_text("from . import test_a, test_b, test_c\nfrom . import test_new\n")
+    assert aside() == ([test("test_a.TestA.test_g")], "")
+    # what the other tests may use: every test runs
+    before = {path: path.read_text() for path in shop.rglob("*.py")} | {base / "a.py": "y = 1"}
+    for path, text, why in ((shop / "tests" / "common.py", "class Common: x = 1", "share"),
+                            (shop / "tests" / "test_a.py", "a = 2", "share"),  # test_c uses its class
+                            (shop / "tests" / "__init__.py", "from . import test_a\ndef helper(): pass", "share"),
+                            (shop / "models" / "sale.py", "x = 2", "its code"), (base / "a.py", "y = 2", "its code")):
+        path.write_text(text)
+        assert aside()[0] == [] and why in aside()[1], path
+        path.write_text(before[path])
+    (shop / "tests" / "data.xml").write_text("<odoo/>")
+    assert aside()[0] == [] and "share" in aside()[1]
+    (shop / "tests" / "data.xml").unlink()
+    assert aside()[0] and aside(now=measured(odoo="2"))[0] == aside(now=measured(skip=["Sale.h"]))[0] == []
+    # no complete run, or by an older jsa
+    assert mutation.not_concerned("shop", shop, {}, measured(), set()) == ([], "no complete 'jsa mutation' of it yet")
+    assert "--force" in mutation.not_concerned("shop", shop, {"mutants": []}, measured(), set())[1]
+
+
+def test_only_is_shown_and_not_saved(tmp_path, monkeypatch, capsys):
+    (tmp_path / "roots" / "acme").mkdir(parents=True)
+    (tmp_path / "roots" / "acme" / "__manifest__.py").write_text("{'depends': ['base']}")
+    monkeypatch.setattr(config, "ANALYSIS_DIR", tmp_path / "out")
+    monkeypatch.setattr(config, "REVIEWED_FILE", tmp_path / "reviewed.toml")
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path / "roots"])
+    monkeypatch.setattr(config, "load_config", lambda: {})
+    monkeypatch.setattr(config, "load_profile", lambda name, conf: {})
+    monkeypatch.setattr(mutation, "require_linux", lambda: None)
+    monkeypatch.setattr(mutation, "standard_depends", lambda profile: {"base": []})
+    monkeypatch.setattr(mutation.odoo, "source_version", lambda profile: "odoo")
+    monkeypatch.setattr(mutation.codebase, "analyse", lambda *a, **k: pytest.fail("the report is not made"))
+    (tmp_path / "out" / "mutation").mkdir(parents=True)
+    saved = tmp_path / "out" / "mutation" / "acme.json"
+    saved.write_text('{"mutants": [], "reach": {}}')
+    calls = []
+
+    def measure(name, *args, only, previous):
+        calls.append((name, only, previous))
+        return {"mutants": [{"id": "aaa", "file": "models/sale.py", "line": 4, "function": "Sale.f", "op": "comparison",
+                             "original": "a > b", "mutated": "a <= b", "status": "survived"}], "tests": 3, "seconds": 12}
+
+    monkeypatch.setattr(mutation, "measure", measure)
+    run = lambda names, force=False: mutation.mutation(names, profile="19", workers=0, force=force, verbose=False, only=["Sale.f"])
+    run(["acme"])
+    out = capsys.readouterr().out
+    assert "4  Sale.f: `a > b` becomes `a <= b`  [aaa]" in out and "Report updated" not in out
+    assert "🔎 acme, Sale.f: 0 change(s) noticed by the tests, 1 not noticed" in out
+    assert saved.read_text() == '{"mutants": [], "reach": {}}' and len(list(saved.parent.iterdir())) == 1
+    run(["acme"], force=True)  # what the last complete run says is ignored
+    assert calls == [("acme", ["Sale.f"], {"mutants": [], "reach": {}}), ("acme", ["Sale.f"], {})]
+    for names in (None, ["acme", "other"], ["unknown"]):
+        with pytest.raises(typer.Exit):
+            run(names)
+    assert len(calls) == 2
 
 
 def test_an_addon_whose_web_tests_an_older_jsa_did_not_run_is_measured_again(tmp_path, monkeypatch, capsys):

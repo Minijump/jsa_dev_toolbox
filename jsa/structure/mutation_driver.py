@@ -1,8 +1,8 @@
 """Runs the tests of an addon once per mutant, for 'jsa mutation'. Not imported by jsa: the python of a profile runs it
 (its Odoo must be importable: PYTHONPATH), with the copy of the addon holding the mutants installed in the database.
     python mutation_driver.py <arguments.json>
-arguments: db, addons_path, data_dir, module, mutants (mutants.json), slice [i, n] (the mutants whose index % n == i),
-log (Odoo's log file), out (the results). Linux only (fork).
+arguments: db, addons_path, data_dir, module, mutants (mutants.json), slice [i, n] (one mutant in n, from the i-th),
+aside (the tests not run at all), log (Odoo's log file), out (the results). Linux only (fork).
 
 Odoo is loaded once. The tests of the addon run twice as they are (the reference): a test failing in either run is left
 out (failing, or flaky); each test records which mutants its code reached (jsa_mutant_switch.REC), its class setup too.
@@ -103,7 +103,8 @@ def main(arguments_file):
     OdooSuite._handleClassSetUp = handle_class_setup
 
     def tests():
-        return [t for position in ("at_install", "post_install") for t in loader.make_suite([args["module"]], position)]
+        return [t for position in ("at_install", "post_install") for t in loader.make_suite([args["module"]], position)
+                if t.id() not in aside]
 
     def web_server():
         """Odoo's web server in this copy, on a free port (several copies run at the same time)."""
@@ -129,6 +130,7 @@ def main(arguments_file):
         odoo_module.current_test = False
         return result
 
+    aside = set(args["aside"])
     threading.current_thread().dbname = args["db"]
     Registry(args["db"])  # loaded once: each copy (fork) has it
     web = {t.id() for t in tests() if isinstance(t, HttpCase)}
@@ -157,10 +159,8 @@ def main(arguments_file):
     reference_seconds = (time.time() - started) / 2
 
     results = []
-    for mutant in json.load(open(args["mutants"])):
+    for mutant in json.load(open(args["mutants"]))[args["slice"][0]::args["slice"][1]]:
         k = mutant["index"]
-        if k % args["slice"][1] != args["slice"][0]:
-            continue
         chosen = [t.id() for t in usable if k in first["reached"].get(t.id(), ())
                   or k in first["setup"].get(class_id(type(t)), ())]
         if not chosen:
@@ -191,6 +191,8 @@ def main(arguments_file):
 
     json.dump({"tests": [t.id() for t in tests()], "web": sorted(web), "left_out": sorted(left_out),
                "flaky": sorted(flaky), "skipped": {t.id(): why_skipped(t) for t in tests() if why_skipped(t) is not None},
+               "reached": {t.id(): sorted({k for ran in (first, second) for k in (
+                   *ran["reached"].get(t.id(), ()), *ran["setup"].get(class_id(type(t)), ()))}) for t in usable},
                "reference_seconds": round(reference_seconds, 1), "mutants": results}, open(args["out"], "w"), indent=1)
 
 

@@ -16,10 +16,15 @@ How (the prototype measured it: 2 to 3 minutes for an addon of 800 lines, 4 work
    reading them might have noticed): slower, but few.
 Results in codebase_analysis/mutation/<addon>.json, shown by the report of 'jsa structure' (made again at the end).
 An addon whose code (and that of its custom dependencies), Odoo and rules did not change keeps its results (--force).
+
+--only: the changes of one file, class, function or id, shown in the terminal, nothing saved. Finding which tests run a
+function takes a run of all of them, most of the time of a big addon. So a complete run keeps it in its result
+('reach'), used by --only as long as nothing but test files changed since (not_concerned), else every test runs.
 """
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,7 +38,7 @@ from typing import Optional
 import typer
 
 from ..core import config, odoo, ui
-from ..core.addons import (DependencyGraph, files_digest, find_addons, only_addons, read_manifests,
+from ..core.addons import (IGNORED_FILES, DependencyGraph, files_digest, find_addons, only_addons, read_manifests,
                            standard_depends)
 from ..core.pg import copy_database, createdb, drop_database
 from . import codebase, mutants, report, report_html, security
@@ -160,13 +165,86 @@ def python_script(profile: dict, script: Path, *args: str, env: dict, cwd: Path,
     return subprocess.Popen([profile['python'], "-c", RUN, str(script), *args], env=env, cwd=cwd, **kw)
 
 
+# ---------- --only ----------
+
+ONLY_PER_WORKER = 25  # each worker runs the tests twice before its first mutant: not worth it for a few
+
+
+def picked(found: list[dict], addon: str, only: list[str]) -> list[dict]:
+    """The mutants of some files, classes, functions or ids, named like -v lists them (a method without its class too)."""
+    def is_in(mutant: dict, where: str) -> bool:
+        return (where == mutant['id'] or f".{where}." in f".{mutant['function']}."
+                or f"/{mutant['file']}".endswith(f"/{where}") or f"/{where}".endswith(f"/{addon}/{mutant['file']}"))
+    return [m for m in found if any(is_in(m, where) for where in only)]
+
+
+def function_of(mutant: dict) -> str:
+    return f"{mutant['file']} {mutant['function']}"
+
+
+def measured_on(name: str, addons: dict[str, Path], graph: DependencyGraph, profile: dict, skip: list[str]) -> dict:
+    """What decides which functions the tests of an addon run: 'files', its test files, and 'code', all the rest."""
+    others = sorted(graph.closure([name]) & addons.keys() - {name})
+    code = [files_digest(addons[name], but="tests"), *(files_digest(addons[other]) for other in others),
+            odoo.source_version(profile), str(mutants.RULES_VERSION), json.dumps(sorted(skip))]
+    files = [f for f in sorted((addons[name] / "tests").rglob("*")) if f.is_file() and not IGNORED_FILES & {f.suffix, *f.parts}]
+    return {'code': hashlib.sha256("\n".join(code).encode()).hexdigest(),
+            'files': {f.relative_to(addons[name]).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in files}}
+
+
+def changed_test_files(addon: Path, before: dict[str, str], now: dict[str, str]) -> Optional[set[str]]:
+    """The test files changed. None when the tests of the other files may be concerned: a file that is not a test_*.py
+    changed (common.py, data), or one that another file names (it uses its classes)."""
+    changed = {file for file in before.keys() | now.keys() if before.get(file) != now.get(file)}
+    texts = {file: (addon / file).read_text(encoding="utf-8", errors="replace") for file in now if file.endswith(".py")}
+    for file in changed:
+        path = Path(file)
+        if path.name == "__init__.py":  # a new test file is imported there
+            if not all(re.match(r"\s*(#|from |import |$)", line) for line in texts.get(file, "").splitlines()):
+                return None
+        elif not (path.name.startswith("test_") and path.suffix == ".py") or any(
+                re.search(rf"\b{re.escape(path.stem)}\b", text) for other, text in texts.items()
+                if other != file and not other.endswith("__init__.py")):
+            return None
+    return changed
+
+
+def not_concerned(name: str, addon: Path, previous: dict, now: dict, functions: set[str]) -> tuple[list[str], str]:
+    """The tests that need not run for these functions: they did not run them in the last complete measure, and nothing
+    changed since but other test files. ([], why) when that cannot be said: every test runs."""
+    known = previous.get('reach')
+    if not known:
+        return [], ("the last complete run was made by an older jsa ('jsa mutation " + name + " --force' once makes "
+                    "--only faster)" if previous else "no complete 'jsa mutation' of it yet")
+    if known['code'] != now['code']:
+        return [], "its code, an addon it depends on, Odoo or jsa changed since the last complete run"
+    changed = changed_test_files(addon, known['files'], now['files'])
+    if changed is None:
+        return [], "a file that its tests share changed since the last complete run"
+    modules = tuple(f"odoo.addons.{name}.{file.removesuffix('.py').replace('/', '.')}." for file in changed)
+    wanted = {str(i) for i, function in enumerate(known['functions']) if function in functions}
+    return [test for test, ran in known['tests'].items() if not wanted & set(ran.split()) and not test.startswith(modules)], ""
+
+
+def reach(found: list[dict], ran: dict, measured: dict) -> dict:
+    """Kept with a complete measure, for not_concerned: the functions each test runs (their ranks in 'functions'). Not
+    the tests that failed or were skipped: they may run more the next time."""
+    functions = sorted({function_of(m) for m in found})
+    rank = {m['index']: functions.index(function_of(m)) for m in found}
+    return {**measured, 'functions': functions, 'web': ran['web'],
+            'tests': {test: " ".join(map(str, sorted({rank[k] for k in reached}))) for test, reached in ran['reached'].items()}}
+
+
 # ---------- one addon ----------
 
 def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile: dict, skip: list[str], workers: int,
-            time_limit: float, logs: Optional[Path] = None) -> Optional[dict]:
+            time_limit: float, logs: Optional[Path] = None, only: Optional[list[str]] = None,
+            previous: Optional[dict] = None) -> Optional[dict]:
     """The mutants of an addon, run. None when it could not be measured (said why); when it cannot be installed (said
-    too), its mutants, reached by no test, and 'not_installed'. `logs`: the folder of Odoo's logs."""
+    too), its mutants, reached by no test, and 'not_installed'. `logs`: the folder of Odoo's logs. `only`: see picked;
+    `previous`: the last complete measure, which says the tests to run then."""
     started = time.monotonic()
+    measured, aside = measured_on(name, addons, graph, profile, skip), []
     logs = logs or results_dir()
     log, tests_log = logs / f"{name}_odoo.log", logs / f"{name}_tests.log"  # the second: the workers' (all of them)
     logs.mkdir(parents=True, exist_ok=True)
@@ -192,7 +270,19 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
         for line in err.splitlines():
             typer.echo(f"⚠️ {name}: {line}")
         found = json.loads((copies / "mutants.json").read_text(encoding="utf-8"))
+        if only:
+            found = picked(found, name, only)
+            if not found:
+                typer.echo(f"❌ {name}: nothing to change in {', '.join(only)} (a file, a class, a function or an id, as "
+                           f"'jsa mutation {name} -v' lists them, e.g. models/order.py, SaleOrder, SaleOrder.action_confirm)")
+                return None
+            (copies / "mutants.json").write_text(json.dumps(found), encoding="utf-8")
+            workers = min(workers, 1 + len(found) // ONLY_PER_WORKER)
+            aside, why = not_concerned(name, addons[name], previous or {}, measured, {function_of(m) for m in found})
         typer.echo(f"🧬 {name}: {len(found)} mutants")
+        if only:
+            typer.echo("   🧪 Tests: " + (f"all of them, {why}" if why else "those that run this code, and those of the "
+                                          "test files changed since the last complete run"))
         if not found:  # nothing to run: no Odoo, no test
             return {'mutants': [], 'tests': 0, 'seconds': round(time.monotonic() - started)}
         # the copy of the addon first in the addons path: Odoo takes it instead of the original
@@ -224,7 +314,7 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
                 worker_dbs.append(db(f"w{i}"))
                 copy_database(addon_db, worker_dbs[-1], data_dir)
             ran = run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, copies / "mutants.json", env, len(found),
-                              tests_log)
+                              tests_log, aside)
             if ran is None:
                 return None
             outcome = {m['index']: m for part in ran for m in part['mutants']}
@@ -235,7 +325,11 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
             left_out = {*ran[0]['left_out'], *ran[0]['skipped'], *ran[0]['web']}
             every_test = [t for t in ran[0]['tests'] if t not in left_out
                           and f"class:{t.rsplit('.', 1)[0]}" not in left_out]
-            check_again(name, [m for m in found if m['status'] == 'survived' and m['install']], every_test, mutated,
+            # the tests left aside did not notice then the survivors of the last complete run: no need of them for those
+            survived = {m['id'] for m in previous['mutants'] if m['status'] == 'survived'} if aside else set()
+            others = [t for t in aside if t not in previous['reach']['web']] if aside else []
+            check_again(name, [m for m in found if m['status'] == 'survived' and m['install']],
+                        lambda mutant: every_test if mutant['id'] in survived else every_test + others, mutated,
                         deps_db, data_dir, log, demo, env, time_limit, db)
         finally:
             for name_db in databases:
@@ -245,7 +339,10 @@ def measure(name: str, addons: dict[str, Path], graph: DependencyGraph, profile:
                         for m in found],
             'tests': len(first['tests']), 'left_out': short_names(first['left_out']), 'flaky': short_names(first['flaky']),
             'skipped': dict(zip(short_names(first['skipped']), first['skipped'].values())),
-            'seconds': round(time.monotonic() - started)}
+            'seconds': round(time.monotonic() - started),
+            # nothing kept when a file was edited during the run
+            **({'reach': reach(found, first, measured)}
+               if not only and measured == measured_on(name, addons, graph, profile, skip) else {})}
 
 
 def short_names(tests) -> list[str]:
@@ -254,7 +351,8 @@ def short_names(tests) -> list[str]:
             else name.split(".")[-1] for name in tests or []]
 
 
-def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file, env, total, log) -> Optional[list[dict]]:
+def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file, env, total, log,
+                aside=()) -> Optional[list[dict]]:
     """The drivers, one per worker database, each its share of the mutants; their progress on one line (of the board
     when there is one: jsa backfill)."""
     board = ui.Board.shown
@@ -265,7 +363,7 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
         arguments, out = tmp / f"driver_{i}.json", tmp / f"results_{i}.json"
         arguments.write_text(json.dumps({
             'db': worker_db, 'addons_path': ",".join(mutated['addons_paths']), 'data_dir': str(data_dir), 'module': name,
-            'mutants': str(mutants_file), 'slice': [i, len(worker_dbs)], 'log': str(log),
+            'mutants': str(mutants_file), 'slice': [i, len(worker_dbs)], 'aside': list(aside), 'log': str(log),
             'out': str(out)}), encoding="utf-8")
         # TMPDIR: what the browsers of the tours write goes with the temporary folder
         procs.append(python_script(profile, DRIVER, str(arguments), env={**env, 'TMPDIR': str(tmp)}, cwd=tmp,
@@ -317,9 +415,9 @@ def run_workers(name, profile, mutated, worker_dbs, data_dir, tmp, mutants_file,
     return [json.loads(out.read_text(encoding="utf-8")) for out in outs]
 
 
-def check_again(name, survivors, every_test, mutated, deps_db, data_dir, log, demo, env, time_limit, db):
+def check_again(name, survivors, tests_for, mutated, deps_db, data_dir, log, demo, env, time_limit, db):
     """A survivor whose code also runs while installing: installed for real with its mutant on, and every test of the
-    addon run (not only those reaching its code: a test reading a value computed while installing notices it without
+    addon run (tests_for(mutant); not only those reaching its code: a test reading a value computed while installing notices it without
     running that code; except those left out or skipped, and the web tests: a minute more for each survivor). One
     fails: the tests notice it, killed."""
     for number, mutant in enumerate(survivors, 1):
@@ -328,7 +426,7 @@ def check_again(name, survivors, every_test, mutated, deps_db, data_dir, log, de
         check_db = db(f"c{mutant['index']}")
         copy_database(deps_db, check_db, data_dir)
         info = odoo.install(mutated, check_db, [name], data_dir, log, f"{name}: mutant {mutant['index']} installed",
-                            odoo_args=demo + ["--test-enable", "--test-tags", test_tags(name, every_test)],
+                            odoo_args=demo + ["--test-enable", "--test-tags", test_tags(name, tests_for(mutant))],
                             time_limit=time_limit, extra_env={'PYTHONPATH': env['PYTHONPATH'], 'JSA_MUTANT': str(mutant['index'])})
         if info.failed or info.failed_tests.get(name):
             mutant.update(status='killed', killers=info.failed_tests.get(name) or ['(the install failed)'])
@@ -374,19 +472,48 @@ def mutation(
     force: bool = typer.Option(False, "--force", "-f", help="Also measure the addons whose last result is up to date"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="List here the changes no test notices (also those of "
                                  "an addon that did not change, from its last measure), then the summary"),
+    only: Optional[list[str]] = typer.Option(None, "--only", metavar="WHERE", help="With one addon: only the changes of a "
+                                             "file, a class, a function or an id, as -v lists them (models/order.py, "
+                                             "SaleOrder, SaleOrder.action_confirm...), e.g. to check a new test. Shown "
+                                             "here, not saved: the report does not change. Can be repeated"),
 ):
     """Find what the tests of your addons run without checking it (mutation testing): each small change of their
     code that no test notices is listed in the report. Only the addons never measured or out of date are measured, each
     result saved as soon as it is there: a long run can be stopped (Ctrl-C) and continued later. Linux only (WSL)."""
     require_linux()
+    if only and len(names or []) != 1:
+        typer.echo("❌ --only needs one addon: jsa mutation my_addon --only SaleOrder.action_confirm")
+        raise typer.Exit(code=1)
     conf = config.load_config()
     names = addons_of(conf, names)
     profile = profile or codebase.profile_of_addons(conf, config.addons_roots(conf))
+    if only:
+        return measure_only(conf, names[0], profile, only, workers, force)
     failed = measure_addons(conf, names, profile, workers, force, verbose)
     codebase.analyse(conf, config.addons_roots(conf), config.ANALYSIS_DIR, overview=False)  # mutation lines only
     typer.echo(f"✅ Report updated, with the changes not noticed: {config.ANALYSIS_DIR / report.REPORT_FILE} "
                "(open it with: jsa report)")
     if failed:
+        raise typer.Exit(code=1)
+
+
+def measure_only(conf: dict, name: str, profile: str, only: list[str], workers: int = 0, force: bool = False):
+    """--only: a part of an addon, shown and not saved. `force`: every test runs, whatever the last complete run says."""
+    reviewed = security.load_reviewed(config.REVIEWED_FILE, 'mutation')
+    odoo_profile, skip = config.load_profile(profile, conf), settings(conf)['skip']
+    addons = Addons(config.addons_roots(conf), odoo_profile, skip)
+    known_or_exit([name], addons.paths)
+    result = measure(name, addons.paths, addons.graph, odoo_profile, skip, workers or default_workers(),
+                     codebase.test_timeout(conf, warn=True), only=only, previous={} if force else load(name))
+    if result is None or result.get('not_installed'):
+        raise typer.Exit(code=1)
+    show_result(f"{name}, {', '.join(only)}", result, reviewed, verbose=True)
+
+
+def known_or_exit(names: list[str], addons: dict[str, Path]):
+    unknown = [n for n in names if n not in addons]
+    if unknown:
+        typer.echo(f"❌ Not a custom addon of [codebase] addons_roots: {', '.join(unknown)}")
         raise typer.Exit(code=1)
 
 
@@ -402,10 +529,7 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
     odoo_profile = config.load_profile(profile, conf)
     all_addons = Addons(config.addons_roots(conf), odoo_profile, chosen['skip'])
     addons, graph, own, version = all_addons.paths, all_addons.graph, all_addons.own, all_addons.version
-    unknown = [n for n in names if n not in addons]
-    if unknown:
-        typer.echo(f"❌ Not a custom addon of [codebase] addons_roots: {', '.join(unknown)}")
-        raise typer.Exit(code=1)
+    known_or_exit(names, addons)
     workers = workers or default_workers()
     time_limit = codebase.test_timeout(conf, warn=True)
     code = codebase.fingerprints(addons, graph, own)  # the report shows a result only on the code it was measured on
@@ -446,17 +570,23 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
         if not result['mutants']:  # kept like any result: not made again while the addon does not change
             typer.echo(f"ℹ️ {name}: {NOTHING_TO_CHANGE}, no score")
             continue
-        if verbose:
-            show_survivors(name, result, reviewed)
-        summaries.append(f"{summary(name, result)} ({ui.duration(result['seconds'])})")
-        typer.echo(summaries[-1])
-        for line in odoo.skipped_lines(result.get('skipped', {})):
-            typer.echo(f"   {line}")
-        if result.get('left_out'):
-            typer.echo(f"   ⚠️ left out (failing or flaky without any change): {', '.join(result['left_out'])}")
+        summaries.append(show_result(name, result, reviewed, verbose))
     if verbose and len(summaries) > 1:
         typer.echo("\n" + "\n".join(summaries))
     return failed
+
+
+def show_result(name: str, result: dict, reviewed: dict, verbose: bool) -> str:
+    """A measure just made, in the terminal; returns its summary."""
+    if verbose:
+        show_survivors(name, result, reviewed)
+    line = f"{summary(name, result)} ({ui.duration(result['seconds'])})"
+    typer.echo(line)
+    for skipped in odoo.skipped_lines(result.get('skipped', {})):
+        typer.echo(f"   {skipped}")
+    if result.get('left_out'):
+        typer.echo(f"   ⚠️ left out (failing or flaky without any change): {', '.join(result['left_out'])}")
+    return line
 
 
 def summary(name: str, result: dict) -> str:

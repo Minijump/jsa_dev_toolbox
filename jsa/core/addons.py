@@ -2,6 +2,7 @@
 import ast
 import hashlib
 from pathlib import Path
+from typing import Optional
 
 import typer
 
@@ -32,11 +33,11 @@ def find_addons(roots: list[Path]) -> list[Path]:
             if addon.is_dir() and (addon / "__manifest__.py").exists()]
 
 
-def files_digest(addon: Path) -> str:
-    """Changes when a file of the addon changes."""
+def files_digest(addon: Path, but: Optional[str] = None) -> str:
+    """Changes when a file of the addon changes (`but`: a folder of the addon left out)."""
     h = hashlib.sha256()
     for f in sorted(addon.rglob('*')):
-        if f.is_file() and not IGNORED_FILES & {f.suffix, *f.parts}:
+        if f.is_file() and not IGNORED_FILES & {f.suffix, *f.parts} and f.relative_to(addon).parts[0] != but:
             h.update(f.relative_to(addon).as_posix().encode() + b"\0" + f.read_bytes())
     return h.hexdigest()
 

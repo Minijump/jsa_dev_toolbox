@@ -42,6 +42,8 @@ No database to copy: `jsa coverage <addon>` without `-d` makes a temporary one (
    Check the number of tests: a new test file that `tests/__init__.py` does not import never runs, and nothing says so.
 3. Once they pass: `jsa mutation <addon> -v`. It changes the code one small thing at a time and lists the changes that no
    test notices: code that a test runs without checking its result. Add the missing check. Minutes.
+   After adding it: `jsa mutation <addon> --only SaleOrder._compute_margin` (a function, a class, a file or an id of the
+   list) runs the changes of that code only, faster. It saves nothing: `jsa mutation <addon>` once at the end.
 4. The addons in "Used by" may rely on what you changed: `jsa coverage` on them too.
 5. `jsa structure`, then read `summary.md`: is there something new because of you, a security finding for example?
 6. Before delivering: `jsa structure -c`. It tests every addon that is out of date, alone, then all of them together.

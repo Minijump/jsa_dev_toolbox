@@ -471,6 +471,13 @@ report: "If `move._post()` is removed, no test fails". Linux only (WSL).
   above; `--force` runs the others too). The first run on every addon can take hours: each result is saved as soon as
   it is there, so stop it with Ctrl-C and run it again later, it goes on where it was. `jsa structure --mutation`
   runs the same (add `-c` for the coverage too), then makes one report.
+- One function only: `jsa mutation <addon> --only SaleOrder._compute_margin` runs the changes of that function (or of a
+  class, `SaleOrder`; a file, `models/sale_order.py`; an id of the list below), e.g. to see whether the test you just
+  wrote notices them. The result is only shown in the terminal: the report changes with the next complete run.
+  A complete run also remembers which tests run which function, so `--only` runs these tests and not all of them (plus
+  those of the test files changed since). It is only trusted while nothing but test files changed: once the code of the
+  addon, one it depends on or Odoo changed, every test runs, and jsa says why. Each complete run replaces it; `--force`
+  ignores it.
 - In the terminal: `jsa mutation <addon> -v` lists the changes no test notices, then the summary, to work on an addon
   without opening the report:
   ```
