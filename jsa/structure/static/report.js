@@ -52,6 +52,14 @@ document.querySelectorAll('.depgraph').forEach(box => {
       mark.setAttribute('x', x); mark.setAttribute('y', y + 4); mark.setAttribute('text-anchor', 'middle'); mark.textContent = '!';
       flag.append(dot, mark); g.append(flag);
     }
+    if (a.older.color || a.older.mutation) {  // on the other side: measured before a change in an addon it depends on
+      const flag = document.createElementNS(SVG, 'g'), dot = document.createElementNS(SVG, 'circle'), mark = document.createElementNS(SVG, 'text');
+      const x = +shape.getAttribute('cx') - shape.getAttribute('rx') * 0.72, y = +shape.getAttribute('cy') - shape.getAttribute('ry') * 0.72;
+      flag.setAttribute('class', 'flag old');
+      dot.setAttribute('cx', x); dot.setAttribute('cy', y); dot.setAttribute('r', 8);
+      mark.setAttribute('x', x); mark.setAttribute('y', y + 4); mark.setAttribute('text-anchor', 'middle'); mark.textContent = '≈';
+      flag.append(dot, mark); g.append(flag);
+    }
     g.querySelector('title').textContent = name + ' - ' + a.tip;
   });
   box.querySelectorAll('g.edge').forEach(g => {
@@ -87,6 +95,8 @@ document.querySelectorAll('.depgraph').forEach(box => {
 const paint = by => painted.forEach(([g, shape, a]) => {
   shape.style.fill = a[by] || '';
   g.classList.toggle('blank', !a[by] && a.status !== 'not_installable');
+  const old = g.querySelector('.flag.old');
+  if (old) old.style.display = a.older[by] ? '' : 'none';
 });
 paint('color');
 // ----- the findings of the security review and jsa mutation (in the lines of the table): the lines to copy into reviewed.toml

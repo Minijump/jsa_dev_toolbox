@@ -352,13 +352,13 @@ def test_the_reviewed_lines_matching_no_missed_change_anymore_can_go():
 def test_mutation_needs_linux_and_addons(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mutation.sys, "platform", "win32")
     with pytest.raises(typer.Exit):
-        mutation.mutation(["a"], "19", 0, False, only=None)
+        mutation.mutation(["a"], "19", 0, False, only=None, changed=False)
     assert "runs on Linux only" in capsys.readouterr().out
     monkeypatch.setattr(mutation.sys, "platform", "linux")
     monkeypatch.setattr(config, "load_config", lambda required=True: {})
     monkeypatch.setattr(config, "addons_roots", lambda conf: [tmp_path])
     with pytest.raises(typer.Exit):
-        mutation.mutation(None, "19", 0, False, only=None)
+        mutation.mutation(None, "19", 0, False, only=None, changed=False)
     assert "❌ No installable addon in the folders of [codebase] addons_roots" in capsys.readouterr().out
 
 
@@ -375,7 +375,7 @@ def test_mutation_without_a_profile_takes_the_one_of_the_addons_version(tmp_path
     for profile in (None, "17"):
         chosen.clear()
         with pytest.raises(typer.Exit):
-            mutation.mutation(["a"], profile, 0, False, None, only=None)
+            mutation.mutation(["a"], profile, 0, False, None, only=None, changed=False)
         assert chosen[-1] == (profile or "19")  # -p always wins; without it, the profile of the addons' version
 
 
@@ -405,15 +405,18 @@ def test_the_addons_named_listed_in_the_config_or_every_one(tmp_path, monkeypatc
 def test_why_an_addon_is_run_again_by_jsa_mutation():
     facts = {"code": "x", "odoo_commit": "c1", "rules": 2, "skip": []}
     result = {"fingerprint": "k", **facts}
-    assert mutation.out_of_date(result, "k", facts) is None
+    assert mutation.out_of_date(result, "k", facts) == []
     codebase = mutation.codebase
-    for last, why in (({}, codebase.NEVER), ({**result, "code": "y"}, codebase.CHANGED),
+    for last, why in (({}, codebase.NEVER), ({**result, "code": "y"}, report.CHANGED),
                       ({**result, "odoo_commit": "c0", "code": "y"}, codebase.ODOO_CHANGED),
                       ({**result, "rules": 1}, codebase.RULES_CHANGED),
                       ({**result, "skip": ["f"]}, "[mutation] skip of config.toml changed since"),
                       ({"fingerprint": "k", "code": "x"}, "measured by an older jsa, and something changed since "
                        "(their code, Odoo, or jsa itself)")):  # 0.55 or older: only the code was recorded
-        assert mutation.out_of_date(last, "other", facts) == why
+        assert mutation.out_of_date(last, "other", facts)[0] == why
+    now, last = {**facts, "own": "o", "needs": "n"}, {**result, "code": "y", "own": "o", "needs": "n"}
+    assert mutation.out_of_date(last, "other", now) == []  # only the tests of a dependency changed
+    assert mutation.out_of_date({**last, "needs": "m"}, "other", now) == [report.DEPENDENCY]
 
 
 def test_structure_runs_jsa_mutation_first_then_makes_one_report(tmp_path, monkeypatch, capsys):
@@ -427,10 +430,10 @@ def test_structure_runs_jsa_mutation_first_then_makes_one_report(tmp_path, monke
     monkeypatch.setattr(codebase, "coverage_profile_of", lambda name, conf: {"name": name})
     monkeypatch.setattr(codebase, "analyse", lambda *args, **kwargs: calls.append(("report", args[3], bool(args[4]))))
     failed = []
-    monkeypatch.setattr(mutation, "measure_addons", lambda conf, names, profile, workers=0, force=False:
+    monkeypatch.setattr(mutation, "measure_addons", lambda conf, names, profile, workers=0, force=False, changed_only=False:
                         calls.append(("mutation", names, profile, force)) or failed)
     run = lambda mutating, coverage=True, force=False: codebase.structure(
-        coverage_enabled=coverage, profile=None, standard_tests=False, with_mutation=mutating, force=force,
+        coverage_enabled=coverage, profile=None, standard_tests=False, with_mutation=mutating, force=force, changed=False,
         database_name=None, with_code=False, open_it=False)
     run(True, force=True)  # the addons checked first, the profile chosen once, mutation testing, then one report
     assert calls == ["addons", "profile", ("mutation", ["a"], "19", True), ("report", "19", True)]
@@ -603,7 +606,7 @@ def test_only_is_shown_and_not_saved(tmp_path, monkeypatch, capsys):
                              "original": "a > b", "mutated": "a <= b", "status": "survived"}], "tests": 3, "seconds": 12}
 
     monkeypatch.setattr(mutation, "measure", measure)
-    run = lambda names, force=False: mutation.mutation(names, profile="19", workers=0, force=force, verbose=False, only=["Sale.f"])
+    run = lambda names, force=False: mutation.mutation(names, profile="19", workers=0, force=force, verbose=False, only=["Sale.f"], changed=False)
     run(["acme"])
     out = capsys.readouterr().out
     assert "4  Sale.f: `a > b` becomes `a <= b`  [aaa]" in out and "Report updated" not in out
@@ -615,6 +618,53 @@ def test_only_is_shown_and_not_saved(tmp_path, monkeypatch, capsys):
         with pytest.raises(typer.Exit):
             run(names)
     assert len(calls) == 2
+
+
+def test_the_result_of_an_addon_above_the_one_changed_is_kept_and_marked(tmp_path, monkeypatch, capsys):
+    roots, out, measured = tmp_path / "roots", tmp_path / "out", []
+    for name, dep in (("low", "base"), ("top", "low")):
+        (roots / name / "tests").mkdir(parents=True)
+        (roots / name / "__manifest__.py").write_text(f"{{'name': '{name}', 'depends': ['{dep}']}}")
+    monkeypatch.setattr(config, "ANALYSIS_DIR", out)
+    monkeypatch.setattr(config, "REVIEWED_FILE", tmp_path / "reviewed.toml")
+    monkeypatch.setattr(config, "addons_roots", lambda conf: [roots])
+    monkeypatch.setattr(config, "load_profile", lambda name, conf: {"python": "python"})
+    monkeypatch.setattr(mutation, "standard_depends", lambda profile: {"base": []})
+    monkeypatch.setattr(mutation.odoo, "source_version", lambda profile: "odoo")
+    monkeypatch.setattr(mutation.odoo, "major_version", lambda profile: 19)
+    monkeypatch.setattr(mutation, "measure", lambda name, *args: measured.append(name) or {
+        "mutants": [{"id": "x", "status": "killed"}], "tests": 3, "seconds": 1})
+
+    def run(**options):
+        measured.clear()
+        mutation.measure_addons({}, ["low", "top"], "19", **options)
+        return list(measured)
+
+    def page():
+        mutation.codebase.analyse({}, [roots], out, overview=False)
+        return (out / "report.html").read_text(encoding="utf-8")
+
+    assert run() == ["low", "top"]
+    for name in ("low", "top"):  # by jsa 0.59 or older: the report records what is missing while nothing changed
+        result = mutation.load(name)
+        (out / "mutation" / f"{name}.json").write_text(json.dumps({k: v for k, v in result.items() if k not in ("own", "needs")}))
+    page()
+    assert mutation.load("top")["own"] == result["own"]
+    # by jsa 0.46 or older, no code at all: out of date until jsa mutation, which records it without measuring
+    (out / "mutation" / "top.json").write_text(json.dumps({k: v for k, v in result.items() if k not in ("code", "own", "needs")}))
+    assert '<span class="whole">out of date</span>' in page() and run() == []
+    assert '<span class="whole">out of date</span>' not in page() and mutation.load("top") == result
+    (roots / "low" / "tests" / "test_a.py").write_text("a = 1")  # only a test of low
+    assert "marked ≈" not in page() and run() == ["low"] and run() == []
+    (roots / "low" / "a.py").write_text("a = 1")  # its code
+    text = page()
+    assert text.count(report_html.OLDER + "100%") == 1 and '<span class="whole">out of date</span>' in text  # top; low
+    assert "≈ Measured before a change in an addon it depends on: may no longer be exact." in text
+    capsys.readouterr()
+    assert run(changed_only=True) == ["low"] and run(changed_only=True) == []
+    assert "1 left as they are (--changed), 1 to measure\n   changed: low" in capsys.readouterr().out
+    assert page().count(report_html.OLDER + "100%") == 1  # still marked: --changed did not say it was up to date
+    assert run() == ["top"] and "marked ≈" not in page()
 
 
 def test_an_addon_whose_web_tests_an_older_jsa_did_not_run_is_measured_again(tmp_path, monkeypatch, capsys):

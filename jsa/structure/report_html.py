@@ -67,6 +67,14 @@ def _percent(measure: dict) -> Optional[str]:
     return f"{coverage}%" if isinstance(coverage, int) and coverage >= 0 else None
 
 
+# in front of the values of an addon measured before a change in one it depends on (the user, 2026-12-30: shown, not hidden)
+OLDER = '<span class="older" title="Measured before a change in an addon it depends on: may no longer be exact">≈</span> '
+
+
+def _older(measure: Optional[dict]) -> str:
+    return OLDER if measure and measure.get('older') else ''
+
+
 def _coverage_html(entry: dict, change: Optional[int] = None) -> str:
     """The coverage per module (a meter, its change since the report compared with), then the whole one."""
     coverage, whole = entry.get('coverage'), _percent(entry.get('whole') or {})
@@ -74,12 +82,12 @@ def _coverage_html(entry: dict, change: Optional[int] = None) -> str:
     change = (f' <span class="{"pos" if change > 0 else "neg"}" title="Since the report compared with">{change:+d}</span>'
               if change else "")
     if coverage == NOT_INSTALLABLE and entry.get('statements'):
-        return '<span class="muted" title="Its tests never ran: counted as 0% in the total">0%</span>' + whole
+        return _older(entry) + '<span class="muted" title="Its tests never ran: counted as 0% in the total">0%</span>' + whole
     if coverage is None or coverage == NOT_INSTALLABLE:
         return '<span class="muted">–</span>' + whole
     if coverage == NO_REPORT:
         return '<span class="muted">no python code</span>'
-    return (f'<span class="cov"><span class="meter"><span style="width:{coverage}%;background:{coverage_color(coverage)}"></span>'
+    return (f'{_older(entry)}<span class="cov"><span class="meter"><span style="width:{coverage}%;background:{coverage_color(coverage)}"></span>'
             f'</span>{coverage}%{change}</span>{whole}')
 
 
@@ -94,7 +102,7 @@ def _tests_html(entry: dict, newly: int = 0, outdated: bool = False) -> str:
     if status == 'not_measured':
         return '<span class="st muted"><b>–</b>not measured</span>'
     if status == 'not_installable':
-        return '<span class="st critical"><b>✖</b>not installable</span>'
+        return _older(entry) + '<span class="st critical"><b>✖</b>not installable</span>'
     tests, failed, whole = entry.get('tests') or 0, entry.get('failed') or [], entry.get('whole') or {}
     together = whole.get('failed')
     if whole.get('coverage') == NOT_INSTALLABLE:
@@ -113,7 +121,7 @@ def _tests_html(entry: dict, newly: int = 0, outdated: bool = False) -> str:
     else:
         main = '<span class="st muted"><b>○</b>no tests</span>'
     skipped = len(entry.get('skipped') or {})
-    return main + line + (f'<span class="whole" title="Not run, not counted: why in the details">{skipped} skipped</span>'
+    return _older(entry) + main + line + (f'<span class="whole" title="Not run, not counted: why in the details">{skipped} skipped</span>'
                           if skipped else '')
 
 
@@ -125,18 +133,20 @@ def _tip(entry: dict, mutation: Optional[dict] = None, outdated: bool = False, c
              else STATUS[state][0].lower()]
     if isinstance(entry.get('coverage'), int) and entry['coverage'] >= 0:
         whole = _percent(entry.get('whole') or {})
-        parts.append(f"{entry['coverage']}% coverage" + (f" (whole {whole})" if whole else ""))
+        parts.append(f"{'≈ ' if entry.get('older') else ''}{entry['coverage']}% coverage" + (f" (whole {whole})" if whole else ""))
     if state in ('ok', 'failing'):
         tests = entry.get('tests', 0)
         parts.append(f"{tests} test{'s' if tests != 1 else ''}" + (f", {len(entry['failed'])} failed" if entry.get('failed') else ""))
     if mutation and mutation_score_all(mutation) is not None:
         reached = mutation_score(mutation)
-        parts.append(f"mutation score {mutation_score_all(mutation)}% of all the changes"
+        parts.append(f"{'≈ ' if mutation.get('older') else ''}mutation score {mutation_score_all(mutation)}% of all the changes"
                      + (f" ({reached}% of those reached)" if reached is not None else ""))
     elif mutation:  # measured: nothing jsa changes in its code
         parts.append("jsa mutation: nothing to change in its code")
     elif outdated:
         parts.append("jsa mutation: out of date (its code changed since)")
+    if entry.get('older') or (mutation or {}).get('older'):
+        parts.append("≈ measured before a change in an addon it depends on")
     return ", ".join(parts + [f"{entry.get('loc', 0):,} lines"])
 
 
@@ -319,6 +329,9 @@ def _detail(name: str, entry: dict, state: dict, used_by: list[str], enterprise:
     why it is not installable, its failed tests, the lines its tests do not cover, `tools` (its parts 'Mutation
     testing' and 'Security review'), the Odoo enterprise modules it needs, its dependencies."""
     parts = []
+    if entry.get('older'):
+        parts.append('<p class="meta" style="margin:0">≈ Its tests were run before a change in an addon it depends on: their '
+                     'result and the coverage may no longer be exact. <code>jsa structure -c</code> runs them again.</p>')
     if entry.get('note'):
         parts.append(f"<h3>Why it is not installable</h3>{E(entry['note'])}")
     if entry.get('failed'):
@@ -387,7 +400,7 @@ def _table(state: dict, enterprise: dict, reviewed: Optional[dict] = None, mutat
                              'measured again"><span class="whole">out of date</span></td>')
         elif mutation or outdated:
             mutation_cell = (f'<td class="tight" title="Changes of its code noticed by the tests (jsa mutation): of those '
-                             f'its tests reach, and of all">{"" if reached is None else f"{reached}%"}'
+                             f'its tests reach, and of all">{"" if reached is None else f"{_older(mutation.get(name))}{reached}%"}'
                              + (f'<span class="whole">{everything}% of all</span>' if everything is not None else "")
                              + '</td>')
         else:
@@ -598,7 +611,8 @@ def _addon_mutation(name: str, result: Optional[dict], reviewed: dict, outdated:
     to_review = [m for m in survivors if m['id'] not in reviewed]
     done = [m for m in survivors if m['id'] in reviewed]
     when = E(str(result.get('date', ''))[:16].replace('T', ' '))
-    notes = []
+    notes = (['≈ Measured before a change in an addon it depends on: may no longer be exact. '
+              f'<code>jsa mutation {E(name)}</code> measures it again.'] if result.get('older') else [])
     for why in sorted(set(result.get('skipped', {}).values())):
         tests = [t for t, reason in result['skipped'].items() if reason == why]
         notes.append(f"{plural(len(tests), 'test')} skipped ({E(why)}), what only they check counts as not noticed: "
@@ -864,9 +878,10 @@ def _seconds(seconds: float) -> str:
     return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m{seconds % 60:02d}s"
 
 
-def _graph(graphs: dict, mutation: bool = False) -> str:
+def _graph(graphs: dict, mutation: bool = False, older: bool = False) -> str:
     """mutation: results of jsa mutation exist: the addons can be colored by their mutation score instead of their
-    coverage (the user's request 2026-11-27: the same colors, of all the changes; the coverage stays the default)."""
+    coverage (the user's request 2026-11-27: the same colors, of all the changes; the coverage stays the default).
+    older: some addons were measured before a change in one they depend on."""
     if not graphs.get('custom'):
         return ('<section><h2>Dependency graph</h2><span class="meta">Not drawn: graphviz is not installed '
                 '(<code>sudo apt install graphviz</code>, then run the command again).</span></section>')
@@ -887,6 +902,8 @@ def _graph(graphs: dict, mutation: bool = False) -> str:
             '<span><i style="background:#fcfcfb;border-style:dashed"></i><span id="colornone">not measured, or out of date</span></span>'
             '<span><i style="background:#fcfcfb;border:3px solid #d03b3b"></i>✖ not installable</span>'
             '<span><i class="dot">!</i>failing tests</span>'
+            + ('<span><i class="dot old">≈</i>measured before a change in an addon it depends on: may no longer be exact</span>'
+               if older else '') +
             '<span><i style="background:#f0efec;border-radius:2px;border-color:#c3c2b7"></i>standard module</span>'
             '<span><i style="background:#ebe9f8;border-radius:2px;border:2px solid #4a3aa7"></i>◆ Odoo enterprise module</span>'
             '<span>Size of an addon: its lines of code</span>'
@@ -1193,6 +1210,8 @@ def needs_attention(state: dict, summary: dict, old_summary: Optional[dict], dif
     stale_changes = sorted(reviewed_changes.keys() - missed) if results or outdated else []
     if old_summary and meta.get('coverage_outdated'):  # the total is that of the other addons: not a coverage going down
         old_summary = {**old_summary, 'coverage': None, 'coverage_whole': None}
+    if old_summary and any(e.get('coverage') is not None and not e.get('whole') for e in state.values()):  # --changed
+        old_summary = {**old_summary, 'coverage_whole': None}
     return _attention(state, summary, old_summary, diff, old_date, meta.get('standard_tests'),
                       (dict(fresh_findings), gone_findings), survivors, meta.get('database'), stale_changes)
 
@@ -1206,6 +1225,8 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
     score = lambda name: mutation_score_all(mutation[name]) if name in mutation else None
     data = {'addons': {name: {'status': report.status(e), 'color': coverage_color(e['coverage']) if measured(e) else None,
                               'mutation': None if score(name) is None else coverage_color(score(name)),
+                              'older': {'color': bool(e.get('older')),
+                                        'mutation': score(name) is not None and bool(mutation[name].get('older'))},
                               'tip': _tip(e, mutation.get(name), name in (meta.get('mutation_outdated') or {}),
                                           name in (meta.get('coverage_outdated') or ()))}
                      for name, e in state.items()},
@@ -1221,12 +1242,18 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
     where = (f'<p class="meta small">{"branch <strong>" + E(branch["branch"]) + "</strong> · " if branch.get("branch") else ""}'
              f'commit {E(branch["commit"][:9])} of {E(branch["date"][:16].replace("T", " "))}'
              + (' · with uncommitted changes' if branch.get('dirty') else '') + '</p>') if branch.get('commit') else ""
-    if meta.get('measured'):
+    older = sum(1 for name, e in state.items() if e.get('older') or mutation.get(name, {}).get('older'))
+    if meta.get('changed_only'):
+        how = (f"coverage of the addons that changed measured per module with profile <strong>{E(str(meta['profile']))}</strong>, "
+               "the last measure is shown for the others")
+    elif meta.get('measured'):
         how = (f"coverage measured per module and whole with profile <strong>{E(str(meta['profile']))}</strong>")
     elif summary['measured']:
         how = "coverage not measured in this run: the last measure is shown for the addons whose code did not change"
     else:
         how = "coverage not measured (run with <code>-c -p &lt;profile&gt;</code>)"
+    if older:
+        how += f" · {plural(older, 'addon')} marked ≈: measured before a change in an addon they depend on"
     reviewed, before, off = meta.get('reviewed') or {}, meta.get('security_before'), meta.get('security_off') or []
     results, outdated = meta.get('mutation') or {}, meta.get('mutation_outdated') or {}
     reviewed_changes = meta.get('reviewed_changes') or {}
@@ -1240,7 +1267,7 @@ def render(state: dict, summary: dict, old_summary: Optional[dict], diff: Option
         _database(meta.get('database'), graphs.get('groups')),
         _table(state, enterprise, reviewed, results, diff, before, reviewed_changes, outdated,
                meta.get('coverage_outdated') or ()),
-        _graph(graphs, bool(results)),
+        _graph(graphs, bool(results), older > 0),
         _trend(runs, events, meta.get('measures') or [], meta.get('trends'), reviewed, off, meta.get('hidden_runs') or 0),
         '<footer>Files next to this report: <code>state.json</code> (last results, reused for unchanged addons), '
         '<code>ai/</code> (this report as text, for an AI agent), <code>runs/</code> (one file per commit recorded by <code>jsa backfill</code>: the trend), '

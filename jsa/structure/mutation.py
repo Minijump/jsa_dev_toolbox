@@ -101,19 +101,25 @@ def fingerprint(name: str, own: dict[str, str], graph: DependencyGraph, version:
 
 # what a result was measured with, kept in it (facts): why it is out of date
 WHY = {'rules': codebase.RULES_CHANGED, 'skip': "[mutation] skip of config.toml changed since",
-       'odoo_commit': codebase.ODOO_CHANGED, 'code': codebase.CHANGED}
+       'odoo_commit': codebase.ODOO_CHANGED}
 
 
-def out_of_date(result: dict, key: str, facts: dict) -> Optional[str]:
-    """Why the last result of an addon cannot be kept, None when it can (its fingerprint is `key`)."""
+def out_of_date(result: dict, key: str, facts: dict) -> list[str]:
+    """Why the last result of an addon cannot be kept, [] when it can: its fingerprint is `key`, or only the tests of the
+    addons it depends on changed since (codebase.code_of)."""
     if not result:
-        return codebase.NEVER
+        return [codebase.NEVER]
     if result.get('browser_tests'):  # jsa 0.54 or older
-        return "their tours were not run by the jsa of that time"
+        return ["their tours were not run by the jsa of that time"]
     if result.get('fingerprint') == key:
-        return None
-    return next((why for fact, why in WHY.items() if fact in result and result[fact] != facts[fact]),
-                "measured by an older jsa, and something changed since (their code, Odoo, or jsa itself)")
+        return []
+    found = [why for fact, why in WHY.items() if fact in result and result[fact] != facts[fact]]
+    if 'code' in result and (why := report.code_changed({**result, 'fingerprint': result['code']},
+                                                        {**facts, 'fingerprint': facts['code']})):
+        found.append(why)
+    if not found and not all(fact in result for fact in WHY):
+        return ["measured by an older jsa, and something changed since (their code, Odoo, or jsa itself)"]
+    return found
 
 
 def load(name: str) -> dict:
@@ -476,6 +482,8 @@ def mutation(
                                              "file, a class, a function or an id, as -v lists them (models/order.py, "
                                              "SaleOrder, SaleOrder.action_confirm...), e.g. to check a new test. Shown "
                                              "here, not saved: the report does not change. Can be repeated"),
+    changed: bool = typer.Option(False, "--changed", help="Only measure the addons whose own code changed (or never "
+                                 "measured): those that depend on them keep their last result, marked ≈ in the report"),
 ):
     """Find what the tests of your addons run without checking it (mutation testing): each small change of their
     code that no test notices is listed in the report. Only the addons never measured or out of date are measured, each
@@ -484,12 +492,15 @@ def mutation(
     if only and len(names or []) != 1:
         typer.echo("❌ --only needs one addon: jsa mutation my_addon --only SaleOrder.action_confirm")
         raise typer.Exit(code=1)
+    if changed and (force or only):
+        typer.echo("❌ --changed goes neither with --force nor with --only.")
+        raise typer.Exit(code=1)
     conf = config.load_config()
     names = addons_of(conf, names)
     profile = profile or codebase.profile_of_addons(conf, config.addons_roots(conf))
     if only:
         return measure_only(conf, names[0], profile, only, workers, force)
-    failed = measure_addons(conf, names, profile, workers, force, verbose)
+    failed = measure_addons(conf, names, profile, workers, force, verbose, changed)
     codebase.analyse(conf, config.addons_roots(conf), config.ANALYSIS_DIR, overview=False)  # mutation lines only
     typer.echo(f"✅ Report updated, with the changes not noticed: {config.ANALYSIS_DIR / report.REPORT_FILE} "
                "(open it with: jsa report)")
@@ -518,11 +529,11 @@ def known_or_exit(names: list[str], addons: dict[str, Path]):
 
 
 def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0, force: bool = False,
-                   verbose: bool = False) -> list[str]:
+                   verbose: bool = False, changed_only: bool = False) -> list[str]:
     """Mutation testing of the addons `names` with the profile named `profile` (those up to date kept, unless `force`;
-    what is measured and why said first); no report (the caller makes it). `verbose`: the changes no test notices listed
-    before the summary of each addon; the summaries again at the end when there are several. Returns the addons that
-    could not be measured."""
+    `changed_only`: also those that did not change themselves; what is measured and why said first); no report (the
+    caller makes it). `verbose`: the changes no test notices listed before the summary of each addon; the summaries
+    again at the end when there are several. Returns the addons that could not be measured."""
     reviewed = security.load_reviewed(config.REVIEWED_FILE, 'mutation')  # a mistake there stops before anything runs
     summaries = []
     chosen = settings(conf)
@@ -532,20 +543,22 @@ def measure_addons(conf: dict, names: list[str], profile: str, workers: int = 0,
     known_or_exit(names, addons)
     workers = workers or default_workers()
     time_limit = codebase.test_timeout(conf, warn=True)
-    code = codebase.fingerprints(addons, graph, own)  # the report shows a result only on the code it was measured on
-    facts = {name: {'code': code[name], 'odoo_commit': version, 'rules': mutants.RULES_VERSION,
-                    'skip': sorted(chosen['skip'])} for name in names}
+    code = codebase.code_of(addons, graph, own)  # the report says when the code changed since a result
+    facts = {name: {'code': code[name]['fingerprint'], 'own': code[name]['own'], 'needs': code[name]['needs'],
+                    'odoo_commit': version, 'rules': mutants.RULES_VERSION, 'skip': sorted(chosen['skip'])}
+             for name in names}
     keys = {name: all_addons.key(name) for name in names}
-    why = {name: reason for name in names
-           if (reason := out_of_date(load(name), keys[name], facts[name])
-               or (f"{codebase.FORCED} (--force)" if force else None))}
-    codebase.say_what_runs("🧬", "Mutation testing", names, why)
+    why, left = codebase.to_run({name: out_of_date(load(name), keys[name], facts[name]) for name in names}, changed_only,
+                                f"{codebase.FORCED} (--force)" if force else None)
+    codebase.say_what_runs("🧬", "Mutation testing", names, why, left)
     failed, rank = [], 0
     for name in names:
         previous = load(name)
         if name not in why:
-            if any(previous.get(fact) != value for fact, value in facts[name].items()):  # by an older jsa: not recorded
-                (results_dir() / f"{name}.json").write_text(json.dumps({**previous, **facts[name]}, indent=1),
+            current = {'fingerprint': keys[name], **facts[name]}
+            if name not in left and any(previous.get(fact) != value for fact, value in current.items()):
+                # by an older jsa: not recorded; or only the tests of an addon it depends on changed: the result holds
+                (results_dir() / f"{name}.json").write_text(json.dumps({**previous, **current}, indent=1),
                                                             encoding="utf-8")
             if verbose and previous.get('mutants'):
                 show_survivors(name, previous, reviewed)

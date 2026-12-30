@@ -20,6 +20,7 @@ from typing import Optional
 import typer
 
 from ..core import config
+from ..core.ui import plural
 from . import ai, database, report_html, security
 from .coverage import NOT_INSTALLABLE, Result
 
@@ -63,6 +64,24 @@ def status(entry: dict) -> str:
     if entry.get('failed') or whole.get('failed') or whole.get('coverage') == NOT_INSTALLABLE:
         return 'failing'
     return 'ok' if entry.get('tests') else 'no_tests'
+
+
+# why the last measure of an addon is not that of today's code (code_changed)
+OWN = "changed"
+DEPENDENCY = "an addon they depend on changed"
+CHANGED = "changed (or an addon they depend on)"  # measured by jsa 0.59 or older: which one is not known
+
+
+def code_changed(last: dict, now: dict) -> Optional[str]:
+    """None when a measure holds for today's code. Both are what codebase.code_of returns: `last` recorded with the
+    measure, `now` today's. DEPENDENCY: the addon itself is the same, its last values are still worth showing, marked
+    (the user, 2026-12-30: one change in a low-level addon emptied the graph of every addon above it)."""
+    if last.get('fingerprint') and last['fingerprint'] == now.get('fingerprint') \
+            or last.get('needs') and last['needs'] == now.get('needs'):
+        return None
+    if not last.get('own'):
+        return CHANGED
+    return DEPENDENCY if last['own'] == now.get('own') else OWN
 
 
 def security_ids(state: dict) -> Optional[dict[str, str]]:
@@ -318,14 +337,18 @@ def load_mutation(out_dir: Path) -> dict[str, dict]:
 
 
 def current_mutation(results: dict[str, dict], state: dict) -> tuple[dict, dict]:
-    """The results of jsa mutation measured on today's code (shown), and those of the addons whose code changed since
-    (out of date: kept, not shown; shown again once measured again, or when the code is back: the branch they were
-    measured on). The code = the fingerprint of the addon and its custom dependencies (the one of the coverage).
-    Addons no longer in the codebase are left out."""
-    here = {name: result for name, result in results.items() if name in state}
-    current = {name: result for name, result in here.items()
-               if result.get('code') and result['code'] == state[name].get('fingerprint')}
-    return current, {name: result for name, result in here.items() if name not in current}
+    """The results of jsa mutation shown, and those of the addons whose own code changed since (out of date: kept, not
+    shown; shown again once measured again, or when the code is back: the branch they were measured on). Among those
+    shown, 'older' is set when an addon they depend on changed since. Addons no longer in the codebase are left out."""
+    current, outdated = {}, {}
+    for name, result in results.items():
+        if name in state:
+            why = code_changed({**result, 'fingerprint': result.get('code')}, state[name])
+            if why in (None, DEPENDENCY):
+                current[name] = {**result, 'older': True} if why else result
+            else:
+                outdated[name] = result
+    return current, outdated
 
 
 # ---------- orchestration ----------
@@ -407,6 +430,10 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
         typer.echo("⚠️ graphviz 'dot' not found: report generated without the dependency graph (sudo apt install graphviz)")
 
     mutation, outdated = current_mutation(load_mutation(out_dir), new)
+    for name, result in mutation.items():  # by jsa 0.59 or older, on today's code: what tells later which code changed
+        if not result.get('own') and new[name].get('own'):
+            (out_dir / "mutation" / f"{name}.json").write_text(
+                json.dumps({**result, 'own': new[name]['own'], 'needs': new[name]['needs']}, indent=1), encoding='utf-8')
     compared = (summarize(old) if old else None, compute_diff(old, new) if old else None, old_date)
     meta = {'generated_at': now, **(run or {}), 'measured': bool(run), 'standard_tests': standard_tests,
             'branch': {k: v for k, v in (branch or {}).items() if k != 'commits'} or None,
@@ -428,6 +455,9 @@ def write_reports(loc: dict, dependencies: dict, results: dict[str, Optional[Res
     if not overview:
         return record
     typer.echo(f"📦 {totals(summary)}")
+    if older := sorted(name for name in new if new[name].get('older') or mutation.get(name, {}).get('older')):
+        typer.echo(f"≈ {plural(len(older), 'addon')} measured before a change in an addon they depend on: their last "
+                   "values are shown, marked ≈")
     if measures:
         typer.echo("📏 " + ", ".join(f"{label}: {count:,}" for label, count in measures.items()))
     found = security_ids(new)

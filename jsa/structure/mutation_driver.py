@@ -132,7 +132,11 @@ def main(arguments_file):
 
     aside = set(args["aside"])
     threading.current_thread().dbname = args["db"]
+    # while loading, Odoo imports the tests of every addon installed and runs those of this one: only its own count here,
+    # run below (a test added in an addon it depends on must change nothing: codebase.code_of)
+    find_tests, loader.get_test_modules = loader.get_test_modules, lambda module: []
     Registry(args["db"])  # loaded once: each copy (fork) has it
+    loader.get_test_modules = find_tests
     web = {t.id() for t in tests() if isinstance(t, HttpCase)}
     if web:
         in_child(assets, 600, sql_db)

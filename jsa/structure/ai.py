@@ -59,9 +59,11 @@ def as_text(page: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+", " ", html.unescape(text))).strip()
 
 
-def _share(measure: dict) -> str:
+def _share(measure: dict, older: Optional[dict] = None) -> str:
+    """older: ≈ in front, for an addon measured before a change in one it depends on."""
     value = measure.get('coverage')
-    return {None: "–", NOT_INSTALLABLE: "not installable", NO_REPORT: "no code"}.get(value, f"{value}%")
+    text = {None: "–", NOT_INSTALLABLE: "not installable", NO_REPORT: "no code"}.get(value, f"{value}%")
+    return f"≈ {text}" if older and value is not None else text
 
 
 def _open(entry: dict, reviewed: dict) -> list[dict]:
@@ -77,7 +79,8 @@ def _summary(state: dict, summary: dict, attention: str, meta: dict, when: str) 
     results, outdated = meta.get('mutation') or {}, meta.get('mutation_outdated') or {}
     lines = ["# Summary", "", f"{when} {report.totals(summary)}.", "", "## Needs attention", "", as_text(attention), "",
              "## Addons", "", "Details in `addons/<addon>.md`. Mutation: the share of the changes of the code that the tests notice, "
-             "of those they reach / of all. Out of date: the code changed since.", "",
+             "of those they reach / of all. Out of date: the code changed since. ≈: measured before a change in an addon it depends "
+             "on, may no longer be exact.", "",
              "| Addon | Coverage | Whole | Tests failed | Mutation | Changes not noticed | Security to review |",
              "|---|---|---|---|---|---|---|"]
     for name, entry in state.items():
@@ -88,8 +91,9 @@ def _summary(state: dict, summary: dict, attention: str, meta: dict, when: str) 
                                                             and whole.get('failed') is not None else "")) if measured else "–"
         scores = [report_html.mutation_score(result), report_html.mutation_score_all(result)] if result else []
         lines.append("| " + " | ".join((
-            name, "out of date" if name in (meta.get('coverage_outdated') or ()) else _share(entry), _share(whole), tests,
-            "out of date" if name in outdated else " / ".join(f"{s}%" if s is not None else "–" for s in scores) or "–",
+            name, "out of date" if name in (meta.get('coverage_outdated') or ()) else _share(entry, entry.get('older')),
+            _share(whole, entry.get('older')), tests,
+            "out of date" if name in outdated else ("≈ " if result and result.get('older') and scores else "") + " / ".join(f"{s}%" if s is not None else "–" for s in scores) or "–",
             str(len(_survivors(result, meta.get('reviewed_changes') or {}))) if result else "–",
             str(len(_open(entry, meta.get('reviewed') or {}))) if 'security' in entry else "–")) + " |")
     return "\n".join(lines)
@@ -117,6 +121,9 @@ def _addon(name: str, state: dict, enterprise: dict, meta: dict, when: str) -> s
         add(f"- Coverage and tests: never measured (`jsa coverage {name}`, or `jsa structure -c`)")
     else:
         failed = len(entry.get('failed') or [])
+        if entry.get('older'):
+            add("- ≈ Its coverage and tests were measured before a change in an addon it depends on: they may no longer be "
+                f"exact (`jsa coverage {name}`, or `jsa structure -c`)")
         add(f"- Coverage: {_share(entry)} per module, {_share(whole)} whole")
         add(f"- Tests: {plural(entry.get('tests') or 0, 'test')} run, {failed} failed per module"
             + (f", {len(whole['failed'])} failed whole" if whole.get('failed') is not None else ""))
@@ -126,7 +133,8 @@ def _addon(name: str, state: dict, enterprise: dict, meta: dict, when: str) -> s
         counts = report_html.mutation_counts(result)
         add(f"- Mutation testing: {counts['killed']} changes noticed by the tests, {counts['survived']} not noticed"
             + (f" ({done} reviewed)" if (done := counts['survived'] - len(survivors)) else "")
-            + f", {counts['not reached']} in code no test runs")
+            + f", {counts['not reached']} in code no test runs"
+            + (f"; ≈ measured before a change in an addon it depends on (`jsa mutation {name} -v`)" if result.get('older') else ""))
     elif result:
         add("- Mutation testing: nothing to change in its code")
     else:

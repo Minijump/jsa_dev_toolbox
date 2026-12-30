@@ -10,5 +10,6 @@
 .dg .edge.ent path{stroke:#4a3aa7;stroke-dasharray:5 3}.dg .edge.ent polygon{stroke:#4a3aa7;fill:#4a3aa7}
 .dg .flag circle{fill:#ec835a;stroke:#fcfcfb;stroke-width:1.5}
 .dg .flag text{fill:#fff;font-size:12px;font-weight:700;font-family:Helvetica,Arial,sans-serif}
+.dg .flag.old circle{fill:#6f6d67}
 .dg.focus .node:not(.on),.dg.focus .edge:not(.on){opacity:.12}
 .dg .edge.on path{stroke:#0b0b0b;stroke-width:2}.dg .edge.on polygon{stroke:#0b0b0b;fill:#0b0b0b}

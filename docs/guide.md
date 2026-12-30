@@ -202,8 +202,8 @@ about an addon is in its line), the dependency graph, then the trends.
   Once `jsa mutation` was run, "Color by" offers the mutation score instead of the coverage (of all the changes, the
   same colors). An addon without a value for the measure chosen is blank with a dashed border: no coverage
   (never measured, or out of date), or no mutation score (never measured, out of date, or nothing to change); its
-  tooltip says which. "Download
-  image" saves the graph as shown.
+  tooltip says which. ≈ on an addon: measured before a change in an addon it depends on, its value may no longer be
+  exact. "Download image" saves the graph as shown.
 
 ![Dependency graph](images/report_graph.png)
 
@@ -373,22 +373,28 @@ The report shows both: the value per module first, then the whole one (tiles, ta
   ```
   📊 Coverage, 45 addons: 41 up to date, 4 to measure
      never measured: acme_new
-     changed (or an addon they depend on): acme_base, acme_sale, acme_stock
+     changed: acme_base
+     an addon they depend on changed: acme_sale, acme_stock
   ```
 
-  | What changed | What is measured again |
-  |---|---|
-  | a file of an addon (any of them, a translation too) | that addon, and the custom addons that depend on it |
-  | the Odoo or enterprise code (`git pull`) | every addon |
-  | how jsa measures (after some `jsa update`) | every addon |
-  | the profile (coverage), `[mutation] skip` (mutation testing) | every addon |
+  | What changed | What is measured again | With `--changed` |
+  |---|---|---|
+  | the tests of an addon (its `tests/` folder) | that addon (and those that use these tests, e.g. `from odoo.addons.acme_base.tests.common import ...`) | that addon |
+  | another file of an addon (any of them, a translation too) | that addon, and the custom addons that depend on it | that addon |
+  | the Odoo or enterprise code (`git pull`) | every addon | nothing |
+  | how jsa measures (after some `jsa update`) | every addon | every addon |
+  | the profile (coverage), `[mutation] skip` (mutation testing) | every addon | every addon |
 
   With `-c`, the whole run is also made again when anything changed, an addon added or removed included (the addons
-  interact). `-f`, `--force`: also measure the addons that are up to date (with `-c` and `--mutation` together: both).
+  interact); never with `--changed`. `-f`, `--force`: also measure the addons that are up to date (with `-c` and `--mutation` together: both).
   `jsa coverage <addon>` always runs, and saves nothing.
-- The last result of each addon is kept when its code changes (another branch, a commit), but not shown: the report
-  says "out of date". It is shown again when the code is back, or replaced once measured again. So `jsa structure`
-  without `-c` shows the coverage of the addons whose code is the one measured.
+- **An addon that others depend on.** When its code changes, the results of the addons above it may change too: their
+  tests run its code. Their last values stay in the report, in the totals and in the graph, marked ≈: "measured before a
+  change in an addon it depends on, may no longer be exact". Working on such an addon: `jsa structure -c --changed` (and
+  `jsa mutation --changed`) measures it alone; once done, `jsa structure -c` measures those above it again, the ≈ go.
+  When only its tests changed, the values above are still exact: nothing is marked.
+- The last result of an addon is kept when its own code changes (another branch, a commit), but not shown: the report
+  says "out of date". It is shown again when the code is back, or replaced once measured again.
 
 **The coverage of one addon, in the terminal.** While you write its tests:
 ```
@@ -491,10 +497,10 @@ report: "If `move._post()` is removed, no test fails". Linux only (WSL).
   `new`: not in the previous result of the addon. Those reviewed in `reviewed.toml` are only counted. An addon that is
   up to date is not measured again: its last list is shown, in seconds. The code no test reaches is not listed: `jsa
   coverage <addon>` shows it. With several addons, their summaries are together at the end.
-- Out of date: a result is shown only on the code it was measured on (the addon and the custom addons it depends on,
-  like the coverage). When that code changed (another branch, a commit), the report shows no score for it and says
-  it is out of date (in its Mutation column and its line); the result is kept, and shown again once measured again or when the code is back (the branch it
-  was measured on).
+- Out of date: when the code of an addon changed since its result (another branch, a commit), the report shows no score
+  for it and says it is out of date (in its Mutation column and its line); the result is kept, and shown again once
+  measured again or when the code is back (the branch it was measured on). When only an addon it depends on changed, its
+  score stays, marked ≈, like the coverage; `--changed` leaves such addons as they are.
 - How long: Odoo is loaded once, then each mutant runs in a copy of it (fork), with only the tests that reach it, on
   several workers (`-w`, each an Odoo with its own database). Measured: 2 minutes for an addon of 800 lines, 3 when
   its test classes build a lot of data (accounting). The addons up to date keep their

@@ -18,7 +18,8 @@ asking the developer", has no exception.
   sub-folders), and every `jsa` command from inside it. It then has its own results, starting from nothing, and its own
   `ai` folder. Do not commit `.jsa/`.
 - **How old.** These files describe the code at the date above. `jsa structure` writes them again in seconds, without
-  running a test: what the last changes made out of date is then marked so. Notes written here would be lost.
+  running a test: what the last changes made out of date is then marked so. ≈ in front of a value: measured before a
+  change in an addon it depends on, it may no longer be exact. Notes written here would be lost.
 - **One jsa command at a time**: they write in the same files.
 - **Long commands** (`jsa mutation`, `jsa structure -c`): run them in the background. Each addon measured by
   `jsa mutation` is saved at once: stopped, it goes on where it was the next time.
@@ -47,7 +48,8 @@ No database to copy: `jsa coverage <addon>` without `-d` makes a temporary one (
 4. The addons in "Used by" may rely on what you changed: `jsa coverage` on them too.
 5. `jsa structure`, then read `summary.md`: is there something new because of you, a security finding for example?
 6. Before delivering: `jsa structure -c`. It tests every addon that is out of date, alone, then all of them together.
-   Minutes to hours. Then read `summary.md` again.
+   Minutes to hours. `jsa structure -c --changed` is the short version: only the addons whose own code changed, each
+   alone; those that depend on them are not tested, so say so. Then read `summary.md` again.
 
 ## Reading the results
 - *Per module*: the addon tested alone with its dependencies. *Whole*: with all the addons, like in production. Failing
